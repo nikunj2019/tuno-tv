@@ -39,9 +39,10 @@ public final class MainActivity extends Customize {
             return new JSONObject(input.readLine());
         }catch(Exception e){return new JSONObject();}
     }
+    boolean editingPortal;
     void setup(String message){
         int inset=(vh()-540)/2;
-        cancel();screen(portal==null?this::finish:this::home,true);
+        cancel();screen(portal==null?this::finish:this::home,true);editingPortal=true;
         text("STALKER   /   MINISTRA",40,inset+84,460,25,14,MINT,true);
         text("Connect your portal",38,inset+115,540,56,39,TEXT,true);
         text("Use the details provided with your subscription.",40,inset+173,550,28,16,SUB,false);
@@ -132,8 +133,12 @@ public final class MainActivity extends Customize {
         connect(address,id,sn,false);
     }
     @Override protected void onStart(){
+        // Do not restart an old direct stream before renewing a stale subscription.
+        boolean renew=!front&&portal!=null&&pending==null&&!customizing&&!editingPortal
+            &&SystemClock.elapsedRealtime()-connectedAt>=300000;
+        if(renew)release();
         super.onStart();
-        if(portal!=null&&pending==null&&atHome()&&SystemClock.elapsedRealtime()-connectedAt>=300000)refreshPortal();
+        if(renew)refreshPortal();
     }
     @Override void applyHomeSettings(boolean reload){
         if(reload)refreshPortal();else{catalogReset();home();}
@@ -312,7 +317,7 @@ public final class MainActivity extends Customize {
         return lv;
     }
     Set<String> loaded=new HashSet<>();
-    @Override void clear(Runnable b){super.clear(b);list=null;updateRows=null;selecting=false;}
+    @Override void clear(Runnable b){super.clear(b);editingPortal=false;list=null;updateRows=null;selecting=false;}
     void openGuide(Item i){
         clear(this::watching);redraw=()->openGuide(i);fade(0,INK,0,vh()-352,MATCH,352,true);
         text(i.name,35,vh()-224,680,47,28,TEXT,true);
@@ -368,6 +373,8 @@ public final class MainActivity extends Customize {
         }
         update.run();
         lines("Select a game here to remove it.",646,147+slot*limit,270,51,13,SUB,3,false);
+        Set<String> sportsIds=new HashSet<>();
+        for(Map.Entry<String,String> row:portal.groups.entrySet())if(Grouping.sports(row.getValue()))sportsIds.add(row.getKey());
         List<Item> matches=new ArrayList<>();
         ListView lv=rows(matches,32,187,573,vh()-242,false,"mix",i->{
             if(!chosen.remove(i)){
@@ -381,7 +388,7 @@ public final class MainActivity extends Customize {
             matches.clear();
             for(Item i:channels){
                 if(sportsOnly){
-                    if(!Grouping.sports(i.group)&&!Grouping.sports(i.name))continue;
+                    if(!sportsIds.contains(i.categoryId)&&!Grouping.sports(i.name))continue;
                 }
                 if(i.matches(mixQuery))matches.add(i);
             }
@@ -402,7 +409,7 @@ public final class MainActivity extends Customize {
             public void afterTextChanged(Editable e){run.run();}
         });
     }
-    int revision;
+    volatile int revision;
     void search(Runnable onBack){find(onBack,"",0,-1);}
     void find(Runnable onBack,String value,int scopeIndex,int selected){
         clear(onBack);layer.setBackgroundColor(INK);navigation(SEARCH);
@@ -460,9 +467,14 @@ public final class MainActivity extends Customize {
                         if(scopeIndex==2&&type.equals(SERIES))continue;
                         try{
                             owner.categories(type);if(!owner.canList(type))continue;
-                            for(Item it:owner.listing(type,"*",term,1).items){
-                                if(scopeIndex==3&&MOVIE.equals(type)&&!isShow(it))continue;
-                                matches.put(it.key(),it);
+                            for(int n=1;n<=4&&revision==rev&&!owner.closed;n++){
+                                Portal.Page part=owner.listing(type,"*",term,n);
+                                int before=matches.size();
+                                for(Item it:part.items){
+                                    if(scopeIndex==3&&MOVIE.equals(type)&&!isShow(it))continue;
+                                    matches.put(it.key(),it);
+                                }
+                                if(matches.size()>before||!part.hasMore)break;
                             }
                         }catch(Exception e){if(MOVIE.equals(type))failed=true;}
                     }
@@ -557,7 +569,7 @@ public final class MainActivity extends Customize {
         if(k==4)return super.dispatchKeyEvent(event);
         if(ok&&!down&&held){held=false;return true;}
         if(ok&&down&&event.getRepeatCount()==0)held=false;
-        if(portal!=null&&!customizing&&!selecting&&pending==null&&(k==84||!(getCurrentFocus() instanceof EditText))){
+        if(portal!=null&&!editingPortal&&!customizing&&!selecting&&pending==null&&(k==84||!(getCurrentFocus() instanceof EditText))){
             if(k==84||(ok&&event.isLongPress())){
                 if(down&&!held){
                     held=ok;

@@ -28,9 +28,10 @@ final class Grouping {
         }
         return title.trim();
     }
+    static final java.util.regex.Pattern WORDS=java.util.regex.Pattern.compile("[^A-Z0-9]+");
     static boolean sports(String title){
         if(title==null)return false;
-        for(String token:title.toUpperCase(Locale.ROOT).split("[^A-Z0-9]+"))if(sports.contains(token))return true;
+        for(String token:WORDS.split(title.toUpperCase(Locale.ROOT)))if(sports.contains(token))return true;
         return false;
     }
     static List<String> promote(Collection<String> shown,Set<String> preferred){

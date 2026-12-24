@@ -162,6 +162,10 @@ abstract class Showcase extends Playback {
                     if(v instanceof TextView&&("nav:"+((TextView)v).getText()).equals(restore))target=v;
                 }
             }
+            if(target==null&&restore!=null&&restore.contains(":")&&!restore.startsWith("filter:")){
+                String suffix=restore.substring(restore.indexOf(':'));
+                for(Map.Entry<String,View> e:targets.entrySet())if(e.getKey().endsWith(suffix)){target=e.getValue();break;}
+            }
             View v=target!=null?target:first();
             v.requestFocusFromTouch();
             scroll.post(()->{if(mark==page&&v.isFocused())ensure(v);});
@@ -277,11 +281,30 @@ abstract class Showcase extends Playback {
                 if(i!=null&&r.matches(i)&&source.allowed(i)&&matches(i))keep.add(i);
             }
             if(enabled.contains("groups")&&(!pins.isEmpty()||!filter.isEmpty()))groupRow(true);
+            // A new account with only one or two recent plays should not spend
+            // most of its first screen on nearly empty shelves.
+            if(enabled.equals(HomePrefs.DEFAULT)&&favs.isEmpty()&&keep.size()+recent.size()>0
+                &&keep.size()+recent.size()<4-density&&filter.isEmpty()){
+                List<Item> compact=new ArrayList<>(keep);
+                for(Item i:recent)if(matches(i))compact.add(i);
+                if(!compact.isEmpty()){
+                    Map<Integer,String> headings=new LinkedHashMap<>();
+                    if(!keep.isEmpty())headings.put(0,"Continue watching");
+                    if(compact.size()>keep.size())headings.put(keep.size(),"Recently watched");
+                    int split=compact.size();
+                    for(Item i:diverse()){
+                        if(!compact.contains(i))compact.add(i);
+                        if(compact.size()>=4-density)break;
+                    }
+                    if(compact.size()>split)headings.put(split,"Live now");
+                    cards("compact",headings.get(0),compact,0,null,headings);
+                }
+            }
             for(String row:enabled)switch(row){
                 case "continue": cards(row,"Continue watching",keep,0,null);break;
                 case "recent": cards(row,"Recently watched",recent,0,null);break;
                 case "favorites": cards(row,"Favorites",favs,1,()->openGroup(LIVE,"@favorites"));break;
-                case "live": cards(row,"Live now",diverse(),1,()->allLive(true));break;
+                case "live": cards(row,shown.isEmpty()?"Live now":"More live channels",diverse(),1,()->allLive(true));break;
                 case "movies": cards(row,filter.isEmpty()?"Movies":filter+"  ·  Movies",movies,2,()->section(MOVIE));break;
                 case "series": cards(row,filter.isEmpty()?"Series":filter+"  ·  Series",series,2,()->section(SERIES));break;
                 case "sports": if(sports.size()!=visibleLive.size())cards(row,"Live sports",sports,1,()->section("mix"));break;
@@ -317,6 +340,9 @@ abstract class Showcase extends Playback {
         }
         final Set<String> shown=new HashSet<>();
         void cards(String id,String heading,List<Item> data,int style,Runnable more){
+            cards(id,heading,data,style,more,null);
+        }
+        void cards(String id,String heading,List<Item> data,int style,Runnable more,Map<Integer,String> headings){
             boolean posters=style==2,wide=style==0;
             int n=posters?8-2*density:wide?4-density:5-density;
             int w=(960-inset*2+gutter)/n-gutter;
@@ -325,7 +351,11 @@ abstract class Showcase extends Playback {
             Set<Integer> usedArt=new HashSet<>();
             for(Item i:data){
                 if(!matches(i)||shown.contains(i.key())&&!id.equals("favorites"))continue;
-                if(rail==null)rail=new Rail(heading,h);
+                if(rail==null){
+                    rail=new Rail(heading,h);
+                    if(headings!=null)for(Map.Entry<Integer,String> caption:headings.entrySet())
+                        if(caption.getKey()>0)rail.title(caption.getValue(),inset+caption.getKey()*(w+gutter));
+                }
                 shown.add(i.key());
                 String key=id+":"+i.key();
                 Runnable parent=()->displayHome(filter,key);
@@ -432,12 +462,15 @@ abstract class Showcase extends Playback {
             final int row=rows.size(),h;
             final LinearLayout strip=new LinearLayout(Showcase.this);
             final HorizontalScrollView carousel=new HorizontalScrollView(Showcase.this);
+            final FrameLayout labels=new FrameLayout(Showcase.this);
+            void title(String value,int offset){
+                write(labels,value,offset,0,960-offset,24,18,TEXT,true).setLetterSpacing(-.014f);
+            }
             Rail(String heading,int height){
                 h=height;rows.add(tiles);
                 if(!heading.isEmpty()){
                     contentRows++;
-                    TextView name=label(heading,18,TEXT,true);name.setLetterSpacing(-.014f);
-                    name.setPadding(dx(inset),0,dx(inset),0);column.addView(name,MATCH,d(24));
+                    column.addView(labels,MATCH,d(24));title(heading,inset);
                 }
                 carousel.setHorizontalScrollBarEnabled(false);carousel.setFocusable(false);
                 carousel.setOverScrollMode(View.OVER_SCROLL_NEVER);

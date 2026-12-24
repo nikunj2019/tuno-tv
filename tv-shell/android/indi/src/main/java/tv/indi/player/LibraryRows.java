@@ -59,7 +59,7 @@ final class LibraryRows {
         for(Item i:channels)if(!i.categoryId.isEmpty())ids.add(i.categoryId);
         Map<String,String> live=new LinkedHashMap<>();
         for(Map.Entry<String,String> row:source.groups.entrySet())
-            if(ids.contains(row.getKey()))live.put(row.getKey(),row.getValue());
+            if(ids.contains(row.getKey())||ids.isEmpty()&&!channels.isEmpty())live.put(row.getKey(),row.getValue());
         groups.put(LIVE,live);
     }
     static class Group {

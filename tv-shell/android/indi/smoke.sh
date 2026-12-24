@@ -165,7 +165,7 @@ key DPAD_LEFT
 snapshot 06b-live-safe "Paused" "Seek unavailable" "India News"
 key DPAD_CENTER
 key BACK
-snapshot 06c-home-return "Live TV" "Movies" "Live now"
+snapshot 06c-home-return "Live TV" "Movies" "Recently watched"
 python3 - <<'PY'
 import xml.etree.ElementTree as ET
 def focus_title(name):
@@ -291,7 +291,7 @@ adb shell am force-stop tv.indi.player.preview
 adb shell wm size 1536x1384
 sleep 1
 launch
-snapshot 09-tall-home "Live TV" "Movies" "India News" "Live now" "Gujarati" "Recently watched"
+snapshot 09-tall-home "Live TV" "Movies" "India News" "Gujarati" "Recently watched"
 tap 09-tall-home "Live TV"
 snapshot 09-tall-live "Hindi News" "Gujarati"
 size_check 09-tall-live 1536 1384

@@ -118,8 +118,10 @@ abstract class Browse extends Showcase {
         Shelf s=shelf(LIVE);
         if(!panes.isEmpty()&&panes.get(0).item.live()){
             Item playing=panes.get(0).item;
-            if(origin==null||!origin.tab.equals(LIVE))s.change(ALL);
-            s.locate(playing);
+            if(origin==null||!origin.tab.equals(LIVE)){
+                s.change(ALL);s.query="";s.groupTerm="";
+                s.position=Math.max(0,keyIndex(channels,playing));
+            }else s.locate(playing);
         }
         browse(s,true,panes.size()==1&&panes.get(0).item.live());
     }
