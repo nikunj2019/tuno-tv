@@ -137,18 +137,30 @@ tap 08a-series "Guide"
 snapshot 08a-guide "Hindi News" "India News"
 tap 08a-guide "Settings"
 snapshot 08a-settings "Video size"
-# Use the same station order for every test. Only the fixture profile changes.
+# Use the same four stations in both runs. Neither profile advertises a limit.
 start_mix(){
-  local home=$1 picker=$2 selected=$3 mode=$4 station
+  local home=$1 picker=$2 selected=$3 station
   launch
   snapshot "$home" "Live TV" "Sports Mix"
   tap "$home" "Sports Mix"
-  snapshot "$picker" "India News" "The Correspondent" "$mode"
+  snapshot "$picker" "India News" "The Correspondent" "4 up"
   for station in "India News" "Morning Wire" "City Journal" "The Correspondent"; do
     tap "$picker" "$station"
   done
-  snapshot "$selected" "4 / 4" "$mode"
+  snapshot "$selected" "4 / 4" "4 up"
   tap "$selected" "4 / 4"
+}
+# Each fixture is a tiny fast-start MP4, served in a single GET. Check for
+# duplicate or missing links and requests, independent of player start order.
+check_mix_requests(){
+  local mode=$1 id code
+  diff -u <(
+    for id in 1300 1301 1302 1303; do
+      code=HTTP200
+      if [[ $mode == denied-feed && $id == 1303 ]]; then code=HTTP403; fi
+      printf '%s create_link %s\n%s %s %s\n' "$mode" "$id" "$mode" "$code" "$id"
+    done | sort
+  ) <(grep "^$mode " "$work/mix.log" | sort)
 }
 # Check decoded frames instead of counting player views or assuming that a
 # create_link request means the player rendered. The emulator's raw RGBA
@@ -156,7 +168,8 @@ start_mix(){
 wait_for_bars(){
   python3 - "$@" <<'PY'
 import struct, subprocess, sys, time
-expected = list(map(int, sys.argv[1:]))
+cols = 1 if sys.argv[1:] == ["expanded"] else 2
+expected = [1] if cols == 1 else list(map(int, sys.argv[1:]))
 deadline = time.monotonic() + 15
 while True:
     shot = subprocess.check_output(["adb", "exec-out", "screencap"])
@@ -164,11 +177,11 @@ while True:
     start = len(shot) - 4*w*h
     assert fmt in (1, 2) and start in (12, 16), (w, h, fmt, start)
     visible = []
-    for index in range(4):
-        row, col = divmod(index, 2)
+    for index in range(cols*cols):
+        row, col = divmod(index, cols)
         # Sample inside the yellow, cyan and magenta bars, away from badges.
         for x, rgb in [(0.215, (1,1,0)), (0.358, (0,1,1)), (0.64, (1,0,1))]:
-            offset = start + 4*(int((row+.35)*h/2)*w + int((col+x)*w/2))
+            offset = start + 4*(int((row+.35)*h/cols)*w + int((col+x)*w/cols))
             if tuple(int(c > 100) for c in shot[offset:offset+3]) != rgb:
                 break
         else:
@@ -181,44 +194,27 @@ while True:
 PY
 }
 # Four independent players on loopback. Keep the private account out of CI.
-start_mix 08b-home 08c-picker 08d-selected "Multi-live"
-sleep 4
+touch "$work/four-up"
+start_mix 08b-home 08c-picker 08d-selected
+wait_for_bars 1 2 3 4
 key DPAD_RIGHT
 sleep .5
 adb exec-out screencap -p > evidence/08e-quad.png
 key DPAD_CENTER
-sleep 1
+wait_for_bars expanded
+check_mix_requests four-up
 adb exec-out screencap -p > evidence/08f-expanded.png
-# A single-connection account must not open extra feeds when focus moves.
+# Back must reveal all four feeds without re-resolving or reopening any stream.
+key BACK
+wait_for_bars 1 2 3 4
+adb exec-out screencap -p > evidence/08f-restored.png
 adb shell am force-stop tv.indi.player.preview
-touch "$work/one-stream"
-start_mix 08g-home 08g-picker 08g-selected "One stream"
-wait_for_bars 1
-key DPAD_RIGHT
-sleep 2
-wait_for_bars 1
-adb exec-out screencap -p > evidence/08h-one-stream.png
-diff -u <(echo 'one-stream create_link 1300') "$work/mix.log"
-key DPAD_CENTER
-wait_for_bars 2
-sleep 2
-wait_for_bars 2
-adb exec-out screencap -p > evidence/08i-switched.png
-adb shell am force-stop tv.indi.player.preview
-diff -u <(printf 'one-stream create_link %s\n' 1300 1301) "$work/mix.log"
-rm "$work/one-stream"
-# Missing provider fields must show unknown, with the cautious default.
-touch "$work/no-limit-field"
-launch
-snapshot 08i-unknown-home "Live TV" "Sports Mix"
-tap 08i-unknown-home "Sports Mix"
-snapshot 08i-unknown-picker "Limit unknown" "One stream"
-adb shell am force-stop tv.indi.player.preview
-rm "$work/no-limit-field"
+check_mix_requests four-up
+rm "$work/four-up"
 # A rejected fourth media GET must leave the other players intact. Observe
 # beyond both reconnect delays to catch an unwanted automatic retry.
 touch "$work/denied-feed"
-start_mix 08j-home 08j-picker 08j-selected "Multi-live"
+start_mix 08j-home 08j-picker 08j-selected
 snapshot 08k-denied-feed "HTTP 403"
 sleep 5
 wait_for_bars 1 2 3
@@ -230,11 +226,8 @@ errors = [list(map(int, re.findall(r'\d+', n.get('bounds'))))
           for n in nodes if 'HTTP 403' in n.get('text', '')]
 assert len(errors) == 1 and errors[0][0] >= 960 and errors[0][1] >= 540, errors
 PY
-key MEDIA_PLAY_PAUSE
-wait_for_bars 1
-adb exec-out screencap -p > evidence/08m-reduced.png
 adb shell am force-stop tv.indi.player.preview
-test "$(grep -c '^denied-feed HTTP403 1303$' "$work/mix.log")" -eq 1
+check_mix_requests denied-feed
 rm "$work/denied-feed"
 # Recreate at the taller aspect ratio reported on a folding screen.
 adb shell am force-stop tv.indi.player.preview

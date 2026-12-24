@@ -134,10 +134,14 @@ class Handler(BaseHTTPRequestHandler):
         url = urlsplit(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
         if url.path=="/bars.mp4":
-            if q.get("case") == "denied-feed" and q.get("channel") == "1303":
-                record("denied-feed", "HTTP403", 1303)
-                self.send_error(403)
-                return
+            mode = q.get("case")
+            if mode in ("four-up", "denied-feed"):
+                channel = int(q["channel"])
+                denied = mode == "denied-feed" and channel == 1303
+                record(mode, "HTTP403" if denied else "HTTP200", channel)
+                if denied:
+                    self.send_error(403)
+                    return
             self.reply((Path(__file__).parent/"test-media"/"bars.mp4").read_bytes(),"video/mp4")
             return
         if url.path.startswith("/poster/"):
@@ -159,10 +163,8 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "get_profile":
             if Path("stall").exists():
                 sleep(35)
-            data = dict(status=int(Path("reject").exists()),
-                        max_connections=1 if Path("one-stream").exists() else 4)
-            if Path("no-limit-field").exists():
-                data.pop("max_connections")
+            # No advertised connection count, including for the four-feed test.
+            data = dict(status=int(Path("reject").exists()))
         elif action in ("get_genres", "get_categories") and kind in CATALOG:
             data = [dict(id=g, title=label, count=len(names), number=n+1)
                     for n, (g, (label, names)) in enumerate(CATALOG[kind].items())]
@@ -176,7 +178,7 @@ class Handler(BaseHTTPRequestHandler):
             data = listing(kind, category, q.get("search", ""), max(1, int(q.get("p", "1"))))
         elif action == "create_link":
             data = dict(cmd=f"{ORIGIN}/bars.mp4")
-            for mode in ("one-stream", "denied-feed"):
+            for mode in ("four-up", "denied-feed"):
                 if Path(mode).exists():
                     channel = int(urlsplit(q["cmd"]).path.rsplit("/", 1)[1])
                     record(mode, action, channel)

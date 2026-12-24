@@ -1,14 +1,7 @@
 package tv.indi.player;
 
-/** A missing stream entitlement is not evidence that a specific limit applies. */
+/** Each failed grid feed waits for an explicit retry, independently of the others. */
 final class MixPolicy {
-    static boolean mustUseOne(int max,int slots){return max>0 && max<slots;}
-    static boolean useOne(int max,int slots,boolean preferOne){
-        return slots>1 && (mustUseOne(max,slots)||preferOne);
-    }
-    static boolean eligible(boolean one,int playing,int position){
-        return !one || playing==position;
-    }
     static boolean retry(boolean grid,boolean enabled,boolean temporary,int attempts){
         return !grid && enabled && temporary && attempts<2;
     }

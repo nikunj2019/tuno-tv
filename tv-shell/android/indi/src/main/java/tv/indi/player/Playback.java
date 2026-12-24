@@ -43,45 +43,13 @@ abstract class Playback extends Tv {
     static boolean same(HttpUrl a,HttpUrl b){
         return a!=null&&b!=null&&a.host().equals(b.host())&&a.port()==b.port()&&a.scheme().equals(b.scheme());
     }
-    boolean oneStream;
-    int playingSlot;
-    boolean useOne(int count){
-        int max=portal.streamLimit;
-        return MixPolicy.useOne(max,count,pref.getBoolean(scope+"mix.one",max==0));
-    }
-    boolean active(Pane p){
-        int index=panes.indexOf(p);
-        return index>=0&&MixPolicy.eligible(oneStream,playingSlot,index);
-    }
+    boolean active(Pane p){return panes.contains(p);}
     void launchPlayers(){
-        // An explicit denial changes the preferred mode even if the last
-        // presentation was multi-live. Reconcile before resuming any sockets.
-        if(panes.size()>1&&!oneStream&&useOne(panes.size())){
-            oneStream=true;
-            int keep=focus;
-            if(panes.get(keep).failed){
-                for(int i=0;i<panes.size();i++)if(!panes.get(i).failed){keep=i;break;}
-            }
-            playingSlot=focus=keep;
-            expanded=false;
-            if(full)watching();
-        }
+        // Space out portal requests. Each player stays live independently of focus.
         for(int j=0;j<panes.size();j++){
             Pane p=panes.get(j);
-            if(!active(p)||p.failed)continue;
-            p.schedule(oneStream?0:j*450);
+            if(!p.failed)p.schedule(j*450);
         }
-    }
-    void switchOnly(int target){
-        // Release the active decoder and network connection before requesting
-        // another link. Browsing with arrows never opens background streams.
-        oneStream=true;
-        playingSlot=focus=target;
-        expanded=false;
-        for(Pane p:panes)if(!active(p)){p.dispose();p.failed=false;p.tries=0;}
-        Pane selected=panes.get(target);
-        if(selected.player==null){selected.dispose();selected.failed=false;selected.tries=0;selected.schedule(500);}
-        watching();
     }
     class Pane {
         final Item item;
@@ -95,16 +63,6 @@ abstract class Playback extends Tv {
         boolean failed,paused;
         java.util.concurrent.Future<?> pendingLink;
         final Runnable stable=()->{if(player!=null&&player.isPlaying())tries=0;};
-        final TextView standby=label("",17,TEXT,true);
-        void present(boolean live,boolean selected){
-            surface.setVisibility(live?View.VISIBLE:View.GONE);
-            error.setVisibility(live?View.VISIBLE:View.GONE);
-            standby.setVisibility(live?View.GONE:View.VISIBLE);
-            if(!live){
-                standby.setBackground(shape(selected?0xff163e43:0xff0e1929,0,0));
-                standby.setText(item.name+"\n"+(item.now.isEmpty()?item.group:item.now)+"\n\n"+(selected?"OK    Switch here":"Standby"));
-            }
-        }
         void schedule(int delay){
             final int seq=version;
             error.setText("Opening  •  "+item.name);
@@ -126,9 +84,7 @@ abstract class Playback extends Tv {
             b.leftMargin=d(12);b.bottomMargin=d(12);frame.addView(badge,b);
             error.setGravity(Gravity.CENTER);error.setSingleLine(false);error.setPadding(d(12),0,d(12),0);
             frame.addView(error,MATCH,MATCH);
-            standby.setSingleLine(false);standby.setMaxLines(5);standby.setGravity(Gravity.CENTER);
-            standby.setPadding(d(20),d(25),d(20),d(18));standby.setVisibility(View.GONE);
-            frame.addView(standby,MATCH,MATCH);badge.bringToFront();video.addView(frame);
+            video.addView(frame);
         }
         String resumeKey(){return scope+"position."+item.key()+"."+ep;}
         void save(){
@@ -156,13 +112,13 @@ abstract class Playback extends Tv {
             try{
                 DefaultRenderersFactory rf=new DefaultRenderersFactory(Playback.this).setEnableDecoderFallback(true);
                 DefaultLoadControl buffers=new DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(2500,panes.size()>1&&!oneStream?6500:20000,900,1500)
-                    .setTargetBufferBytes(panes.size()>1&&!oneStream?5*1024*1024:14*1024*1024).build();
+                    .setBufferDurationsMs(2500,panes.size()>1?6500:20000,900,1500)
+                    .setTargetBufferBytes(panes.size()>1?5*1024*1024:14*1024*1024).build();
                 player=new ExoPlayer.Builder(Playback.this,rf).setLoadControl(buffers).build();
-                if(panes.size()>1&&!oneStream)player.setTrackSelectionParameters(player.getTrackSelectionParameters()
+                if(panes.size()>1)player.setTrackSelectionParameters(player.getTrackSelectionParameters()
                     .buildUpon().setMaxVideoSize(1280,720).setMaxVideoBitrate(3000000).build());
                 surface.setPlayer(player);
-                player.setVolume(panes.indexOf(this)==(oneStream?playingSlot:focus)?1:0);
+                player.setVolume(panes.indexOf(this)==focus?1:0);
                 player.addListener(new Player.Listener(){
                     @Override public void onPlayerError(PlaybackException e){if(seq==version)failure(e);}
                     @Override public void onIsPlayingChanged(boolean running){
@@ -251,14 +207,7 @@ abstract class Playback extends Tv {
                 ui.postDelayed(()->{if(seq==version&&front&&active(this))start();},1800L*tries);
             }else{
                 failed=true;
-                error.setText(label+"\n"+(grid&&!oneStream?"Play/Pause  •  One stream      Menu  •  Edit mix":
-                    "OK  •  Retry      Back  •  Return"));
-                if(limited&&grid&&!oneStream){
-                    pref.edit().putBoolean(scope+"mix.one",true).apply();
-                    for(Pane other:panes)if(other!=this&&!other.failed&&other.player==null){
-                        other.dispose();other.failed=true;other.error.setText("Start canceled  •  Provider stream limit\nPlay/Pause  •  One stream");
-                    }
-                }
+                error.setText(label+"\n"+(grid?"OK  •  Retry this feed      Menu  •  Edit mix":"OK  •  Retry      Back  •  Return"));
             }
         }
     }
@@ -269,7 +218,7 @@ abstract class Playback extends Tv {
     void release(){
         cancelJump();
         for(Pane p:panes)p.dispose();
-        panes.clear();video.removeAllViews();oneStream=false;playingSlot=0;focus=0;expanded=false;digits="";
+        panes.clear();video.removeAllViews();focus=0;expanded=false;digits="";
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     void play(Item i,String ep){
@@ -277,7 +226,7 @@ abstract class Playback extends Tv {
         release();panes.add(new Pane(i,ep));begin();
     }
     void mix(List<Item> items){
-        release();oneStream=useOne(items.size());for(Item i:items)panes.add(new Pane(i,""));begin();
+        release();for(Item i:items)panes.add(new Pane(i,""));begin();
     }
     void begin(){
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
@@ -306,20 +255,18 @@ abstract class Playback extends Tv {
             p.frame.setLayoutParams(lp);p.frame.setVisibility(expanded&&!active?View.GONE:View.VISIBLE);
             p.frame.setForeground(small&&active?shape(0,0,MINT):null);
             p.applyFit(!small);
-            p.present(active(p),active);
-            if(p.player!=null)p.player.setVolume((oneStream?i==playingSlot:active)?1:0);
+            if(p.player!=null)p.player.setVolume(active?1:0);
             p.badge.setMaxWidth(small?bounds.w-d(30):dx(312));
-            p.badge.setText((oneStream&&small?(i==playingSlot?(p.failed?"":"LIVE   "):""):small&&active?"◉   ":"")+p.item.name);
+            p.badge.setText((small&&active?"◉   ":"")+p.item.name);
             p.badge.setBackground(shape(active?MINT:CARD,7,0));p.badge.setTextColor(active?INK:TEXT);
             FrameLayout.LayoutParams badge=(FrameLayout.LayoutParams)p.badge.getLayoutParams();
             badge.gravity=Gravity.START|Gravity.TOP;
             badge.leftMargin=d(small?12:20);badge.topMargin=d(12);badge.bottomMargin=d(18);
-            p.badge.setLayoutParams(badge);p.badge.setVisibility(active(p)?View.VISIBLE:View.GONE);
+            p.badge.setLayoutParams(badge);p.badge.setVisibility(View.VISIBLE);
         }
         Pane selected=panes.get(focus);
         final int mark=page;
-        String actions=oneStream?(expanded?"OK   Grid      Menu   Edit mix":focus==playingSlot?"Arrows   Select      OK   Expand      Menu   Edit mix":"Arrows   Select      OK   Switch      Menu   Edit mix"):
-            multi?"Arrows   Audio      OK   "+(expanded?"Grid":"Expand")+"      Menu   Layout":
+        String actions=multi?"Arrows   Audio      OK   "+(expanded?"Grid":"Expand")+"      Menu   Layout":
             selected.item.live()?"OK   Channels      Hold OK   Search      →   Guide":"OK   "+(selected.paused?"Play":"Pause")+"      ←  →   Seek      Back   Close";
         int x=small?225:341,w=small?510:462,y=vh()>635?vh()-52:small?vh()/2-18:12;
         TextView t=text(actions,x,y,w,36,14,TEXT,true);
@@ -360,18 +307,11 @@ abstract class Playback extends Tv {
         if(panes.isEmpty())return;
         Pane p=panes.get(focus);
         boolean ok=k==23||k==66;
-        if(oneStream&&ok&&playingSlot!=focus){switchOnly(focus);return;}
         if(p.failed&&ok){p.tries=0;p.start();return;}
         if(panes.size()>1){
             if(ok)expanded=!expanded;
             else if(k==82){mixer();return;}
-            else if(k==85&&!oneStream){
-                pref.edit().putBoolean(scope+"mix.one",true).apply();
-                switchOnly(focus);return;
-            }else if(k>=19&&k<=22){
-                if(oneStream)expanded=false;
-                focus=Grid.move(focus,k,panes.size(),Grid.stacked(windowWidth,windowHeight));
-            }
+            else if(k>=19&&k<=22)focus=Grid.move(focus,k,panes.size(),Grid.stacked(windowWidth,windowHeight));
             watching();return;
         }
         if(k==85||k==126||k==127||(!p.item.live()&&ok)){
