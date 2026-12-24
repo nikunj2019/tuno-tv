@@ -39,6 +39,7 @@ abstract class Browse extends Showcase {
         }
     }
     @Override void clear(Runnable back){
+        if(browser!=null)ui.removeCallbacks(browser.refreshGuide);
         super.clear(back);browser=null;
     }
     @Override void home(){
@@ -50,17 +51,19 @@ abstract class Browse extends Showcase {
             View gradient=new View(this);
             gradient.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
                     new int[]{0xe0000000,0x80000000,0x00000000}));
-            box(layer,gradient,0,0,MATCH,85);
+            box(layer,gradient,0,0,MATCH,44);
             homeHeader(gradient);
         }
-        ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.indi);box(layer,icon,28,14,34,34);
-        TextView brand=text("Indi TV",64,11,86,40,22,TEXT,true);
+        ImageView icon=new ImageView(this);icon.setImageResource(R.drawable.indi);box(layer,icon,17,5,30,30);
+        TextView brand=text("Indi TV",49,1,92,38,22,TEXT,true);
         brand.setLetterSpacing(-.04f);
-        int x=157;
+        int x=151;
         int[] widths={65,72,73,66,64,100,80,79};
         for(int n=0;n<SECTIONS.length;n++){
             String k=SECTIONS[n];boolean selected=active.equals(k);
-            TextView v=button(LABELS[n],x,13,widths[n],36,()->section(k));
+            if(!selected&&!available(k))continue;
+            if(SEARCH.equals(k))x=651;
+            TextView v=button(LABELS[n],x,4,widths[n],32,()->section(k));
             v.setTextSize(0,d(15));
             v.setPadding(0,0,0,0);
             if(home&&selected)homeTab(v);
@@ -71,7 +74,7 @@ abstract class Browse extends Showcase {
             });
             View underline=new View(this);
             underline.setBackground(shape(MINT,2,0));
-            if(selected)box(layer,underline,x+widths[n]/2-12,49,24,3);
+            if(selected)box(layer,underline,x+widths[n]/2-12,38,24,3);
             View.OnFocusChangeListener state=(a,f)->{
                 v.setTextColor(f?INK:selected?Color.WHITE:0xffd5d5d9);
                 v.setTypeface(Typeface.create(selected||f?"sans-serif":"sans-serif-medium",selected||f?Typeface.BOLD:Typeface.NORMAL));
@@ -83,7 +86,7 @@ abstract class Browse extends Showcase {
             x+=widths[n]+7;
         }
         TextClock clock=new TextClock(this);clock.setTextColor(0xffe1e1e4);clock.setTextSize(0,d(14));
-        clock.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);box(layer,clock,833,11,91,40);
+        clock.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);box(layer,clock,840,1,96,38);
     }
     @Override boolean indexedFavorite(Item i){return starredIds.contains(i.key());}
     @Override void allLive(boolean intoChannels){
@@ -95,6 +98,7 @@ abstract class Browse extends Showcase {
     @Override void section(String tab){
         if(HOME.equals(tab)){home();return;}
         if(SEARCH.equals(tab)){search(browser==null?this::home:browser::restore);return;}
+        if(!available(tab)){home();return;}
         release();origin=null;returnTo=null;
         if("mix".equals(tab)){mixer();return;}
         if("settings".equals(tab)){settings();return;}
@@ -189,16 +193,59 @@ abstract class Browse extends Showcase {
         final boolean preview;
         final List<String> visible=new ArrayList<>();
         final Set<String> programRequests=new HashSet<>();
+        final Runnable refreshGuide=new Runnable(){
+            @Override public void run(){
+                if(!valid())return;
+                if(front){
+                    programRequests.clear();
+                    cards.notifyDataSetChanged();
+                    if(highlight!=null)updateSide(highlight);
+                }
+                ui.postDelayed(this,30000);
+            }
+        };
         ListView rail;
         AbsListView results;
         BaseAdapter options,cards;
-        TextView title,subtitle,empty,now,next,logo,station,starButton;
+        TextView title,subtitle,empty,now,next,logo,station,starButton,watchButton;
+        final HomePrefs prefs=new HomePrefs(pref,scope);
+        final int density=prefs.density();
+        final Set<String> pinned=prefs.pinned(),preferred=prefs.preferred();
+        static final int SIDE=550, WIDE=390, TOP=52, PREVIEW_H=219;
+        int bottom;
+        boolean withRail;
+        boolean hasGroups(){
+            if(s.live)return !source.groups.isEmpty()||!starredIds.isEmpty();
+            if(s.initialized)return s.labels.size()>1||!s.labels.containsKey(ALL);
+            // A usable ungrouped catalog has no need for group search or an
+            // otherwise empty sidebar. Keep the full width for actual titles.
+            if(library==null||library.source!=source||library.items(s.tab).isEmpty())return true;
+            Map<String,String> groups=library.groups.get(s.tab);
+            return groups==null||!groups.isEmpty();
+        }
+        boolean split(){return s.live&&!s.guide;}
+        int selectedPosition(int row){
+            if(row<0||s.entries.isEmpty())return -1;
+            return Math.min(s.entries.size()-1,row*cols+(s.position%cols));
+        }
+        void selectColumn(int p){
+            if(p<0||p>=s.entries.size())return;
+            s.position=p;expandRow();
+        }
+        void expandRow(){
+            if(s.live)return;
+            for(int j=0;j<results.getChildCount();j++){
+                View row=results.getChildAt(j);
+                if(row instanceof PosterRow)((PosterRow)row).highlight();
+            }
+        }
         ImageView art;
+        FrameLayout scene;
         EditText filter,query;
         int ticket,mark,step,railStep,cols=1;
         boolean into,loading;
         Item highlight;
-        boolean retryPage;
+        boolean retryPage,filteredPage;
         final List<TextView> similar=new ArrayList<>();
         TextView similarTitle;
         void message(String value){
@@ -212,22 +259,27 @@ abstract class Browse extends Showcase {
                 if(preview){watching();return;}
                 if(!s.query.isEmpty()){query.setText("");return;}
                 if(!s.groupTerm.isEmpty()){filter.setText("");return;}
-                if(results.hasFocus()){focusCategory();return;}
+                if(withRail&&results.hasFocus()){focusCategory();return;}
                 home();
             });
             browser=this;mark=page;redraw=()->browse(s,results.hasFocus(),preview);
             layer.setBackgroundColor(preview?0:INK);
             if(preview)previewFrame();
             navigation(s.tab);
-            int height=vh()-175;
-            View ground=new View(Browse.this);ground.setBackground(shape(0xff151519,12,0));
-            box(layer,ground,20,67,244,vh()-109);
-            filter=input("Find a group",s.groupTerm,29,76,226);
-            filter.setTextSize(0,d(15));
+            withRail=hasGroups();
+            if(!withRail)into=true;
+            bottom=vh()-46;
+            if(split())recentStrip();
+            int height=bottom-123,railHeight=bottom-98;
+            int railWidth=split()?180:195;
+            int left=!withRail?19:split()?212:227;
+            int w=(split()?SIDE-14:940)-left;
+            filter=input("Find a group",s.groupTerm,19,TOP,railWidth);
+            filter.setTextSize(0,d(15));filter.getLayoutParams().height=d(38);
             rail=new ListView(Browse.this);styleList(rail);
-            int railHeight=vh()-184;
-            railStep=rowStep(railHeight,39);
-            options=new Categories();rail.setAdapter(options);box(layer,rail,26,130,232,railHeight);
+            railStep=rowStep(railHeight,42+density*4);
+            options=new Categories();rail.setAdapter(options);box(layer,rail,19,98,railWidth,railHeight);
+            if(!withRail){filter.setVisibility(View.GONE);rail.setVisibility(View.GONE);}
             rail.setOnItemClickListener((a,v,p,id)->{if(p>=0&&p<visible.size())activate(visible.get(p),true);});
             rail.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onNothingSelected(AdapterView<?> a){}
@@ -242,38 +294,55 @@ abstract class Browse extends Showcase {
                 int p=rail.getSelectedItemPosition();
                 if(e.getAction()==0&&p>=0&&p<visible.size())activate(visible.get(p),true);return true;
             });
-            title=text("",282,67,424,33,22,TEXT,true);
-            subtitle=text("",283,100,417,22,13,FAINT,false);
-            query=input(s.live?"Search channels":"Search this group",s.query,711,71,224);
-            query.setTextSize(0,d(15));
-            if(s.live){
-                ListView lv=new ListView(Browse.this);styleList(lv);results=lv;step=rowStep(height,s.guide?54:51);
-                if(!s.guide)side();
+            if(split()){
+                title=text("",left+1,93,w-117,27,16,TEXT,true);
+                subtitle=text("",left+w-115,93,114,27,12,FAINT,false);
+                subtitle.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+                query=input("Search channels",s.query,left,TOP,w);
             }else{
-                GridView grid=new GridView(Browse.this);cols=5;
-                step=height/Math.max(2,Math.round(height/192f));grid.setNumColumns(cols);
-                grid.setHorizontalSpacing(dx(10));grid.setVerticalSpacing(0);
-                grid.setSelector(new ColorDrawable(0));grid.setVerticalScrollBarEnabled(false);
-                grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);results=grid;
+                title=text("",left+2,49,w-249,38,23,TEXT,true);
+                subtitle=text("",left+3,85,w-246,24,14,FAINT,false);
+                query=input(s.live?"Search channels":"Search this group",s.query,710,58,230);
             }
-            int w=s.live&&!s.guide?390:653;
+            query.setTextSize(0,d(15));query.getLayoutParams().height=d(38);
+            ListView lv=new ListView(Browse.this);styleList(lv);results=lv;
+            if(s.live){
+                step=rowStep(height,(s.guide?54:53)+density*5);
+                if(split())side();
+            }else{
+                // Keep a whole selection row in view while letting the focused
+                // poster expand inline. Row positions are mapped back to items.
+                cols=(withRail?5:7)-density;
+                step=height/Math.max(2,Math.round(height/(188f+density*24)));
+                results.setOnFocusChangeListener((v,f)->expandRow());
+            }
             cards=new Content();results.setAdapter(cards);
-            box(layer,results,282,123,w,height);
+            box(layer,results,left,123,w,height);
             results.getLayoutParams().height=d(step)*Math.max(1,Math.round((float)height/step));
             rail.getLayoutParams().height=d(railStep)*Math.max(1,Math.round((float)railHeight/railStep));
-            empty=lines("",291,155,w-25,114,16,SUB,4,false);
+            empty=lines("",left+7,142,w-14,114,16,SUB,4,false);
             empty.setVisibility(View.GONE);
-            empty.setOnClickListener(v->{if(!loading){if(!s.initialized)loadGroups();else reload();}});
+            empty.setOnClickListener(v->{if(!loading){if(!s.initialized)loadGroups();else if(retryPage)fetch();else reload();}});
             subtitle.setOnClickListener(v->retryFailed());
             subtitle.setOnFocusChangeListener((v,f)->v.setBackground(shape(f?AQUA:0,6,f?MINT:0)));
-            results.setOnItemClickListener((a,v,p,id)->choose(p));
+            results.setOnItemClickListener((a,v,p,id)->choose(selectedPosition(p)));
             results.setOnItemLongClickListener((a,v,p,id)->{
                 if(valid())search(this::restore);return true;
             });
             results.setOnKeyListener((v,k,e)->{
-                int p=results.getSelectedItemPosition();
+                int p=selectedPosition(results.getSelectedItemPosition());
                 if(k==KeyEvent.KEYCODE_DPAD_LEFT&&(s.live||p%cols==0)){
                     if(e.getAction()==0)focusCategory();return true;
+                }
+                if(!s.live&&p>=0&&(k==21||k==22)){
+                    if(e.getAction()==0){
+                        if(k==21)selectColumn(p-1);
+                        else if(p%cols+1<cols)selectColumn(p+1);
+                    }
+                    return true;
+                }
+                if(split()&&k==22&&p>=0){
+                    if(e.getAction()==0)watchButton.requestFocus();return true;
                 }
                 if(k==82&&s.live&&p>=0&&p<s.entries.size()){
                     if(e.getAction()==0&&e.getRepeatCount()==0)favorite(s.entries.get(p));return true;
@@ -284,8 +353,10 @@ abstract class Browse extends Showcase {
             results.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onNothingSelected(AdapterView<?> a){}
                 public void onItemSelected(AdapterView<?> a,View v,int p,long id){
-                    if(p<0||p>=s.entries.size())return;
-                    s.position=p;updateSide(s.entries.get(p));
+                    int pos=selectedPosition(p);
+                    if(!valid()||pos<0)return;
+                    s.position=pos;
+                    if(s.live)updateSide(s.entries.get(pos));else expandRow();
                 }
             });
             results.setOnScrollListener(new AbsListView.OnScrollListener(){
@@ -293,12 +364,12 @@ abstract class Browse extends Showcase {
                 public void onScroll(AbsListView v,int first,int n,int count){
                     if(!valid()||n==0||count==0)return;
                     s.first=first;
-                    if(first+n>=count-cols&&s.more&&!loading)ui.post(()->{if(valid()&&s.more&&!loading)fetch();});
+                    if(first+n>=count-1&&s.more&&!loading)ui.post(()->{if(valid()&&s.more&&!loading)fetch();});
                     if(s.live)ui.postDelayed(()->{
                         if(!valid()||results.getFirstVisiblePosition()!=first)return;
                         for(int p=first;p<Math.min(s.entries.size(),first+n);p++){
                             Item i=s.entries.get(p);
-                            if(!i.guideFresh()&&(i.now.isEmpty()||s.guide)&&programRequests.add(i.key()))
+                            if(!i.guideFresh()&&programRequests.add(i.key()))
                                 epg(i,()->{if(valid()){cards.notifyDataSetChanged();if(i==highlight)updateSide(i);}});
                         }
                     },280);
@@ -313,34 +384,51 @@ abstract class Browse extends Showcase {
                 s.reset();loading=false;cards.notifyDataSetChanged();message("Searching…");updateSide(null);
                 ui.postDelayed(()->{if(valid()&&ticket==job&&s.initialized)reload();},220);
             });
-            if(s.live)keys("←","Groups","→","Channels","OK","Watch","Menu","Favorite","Hold OK","Search");
-            else keys("←","Groups","OK","Details","Hold OK","Search","Back","Return");
-            if(s.initialized)loaded();
-            else if(s.live){s.labels.put(ALL,"All channels");s.labels.put(FAV,"Favorites");s.labels.putAll(source.groups);loaded();}
+            if(s.live)keys("←",withRail?"Groups":"Search","OK","Watch","Menu","Favorite","Hold OK","Search","Back",preview?"Video":"Return");
+            else keys("←",withRail?"Groups":"Search","OK","Details","Hold OK","Search","Back","Return");
+            if(s.live){liveLabels();loaded();ui.postDelayed(refreshGuide,30000);}
+            else if(s.initialized)loaded();
             else loadGroups();
+        }
+        void liveLabels(){
+            s.labels.clear();s.labels.put(ALL,"All channels");
+            if(!starredIds.isEmpty())s.labels.put(FAV,"Favorites");
+            addGroups(source.groups);
         }
         void previewFrame(){
             Pane pane=panes.get(0);
-            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dx(246),d(139));
-            lp.leftMargin=dx(689);lp.topMargin=d(129);pane.frame.setLayoutParams(lp);
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dx(SIDE+WIDE)-dx(SIDE),d(PREVIEW_H));
+            lp.leftMargin=dx(SIDE);lp.topMargin=d(TOP);pane.frame.setLayoutParams(lp);
             pane.applyFit(false);pane.frame.setVisibility(View.VISIBLE);
-            for(int[] r:new int[][]{{0,0,960,129},{0,129,689,139},{935,129,25,139},{0,268,960,vh()-268}}){
-                View b=new View(Browse.this);b.setBackgroundColor(INK);box(layer,b,r[0],r[1],r[2],r[3]);
+            // The video container already has an opaque black root behind it.
+            // Only this one playing surface is resized. Channel focus never tunes a stream.
+        }
+        void addGroups(Map<String,String> data){
+            for(int rank=0;rank<=2;rank++)for(Map.Entry<String,String> entry:data.entrySet()){
+                String key=entry.getKey();
+                int order=pinned.contains(Portal.groupKey(s.kind,key))?0:
+                    preferred.contains(Grouping.family(entry.getValue()))?1:2;
+                if(order!=rank)continue;
+                // Keep server groups during pagination. A portal that only
+                // supplies category IDs on scoped requests retains its rail.
+                if(s.live&&!syncing()&&!byGroup.isEmpty()&&!byGroup.containsKey("")&&!byGroup.containsKey(key)
+                    &&!(s.category.equals(key)&&s.ready&&!s.entries.isEmpty()))continue;
+                s.labels.put(key,entry.getValue());
             }
         }
         void loadGroups(){
             title.setText(s.tab.equals(MOVIE)?"Movies":"Series");message("Loading groups…");
+            boolean emptySeries=library!=null&&library.source==source&&library.items(SERIES).isEmpty();
             pool.execute(()->{
                 try{
                     Map<String,String> data;
                     boolean fallback=false;
                     try{data=source.categories(s.tab);}
                     catch(Exception e){if(!SERIES.equals(s.tab))throw e;data=Collections.emptyMap();}
-                    if(data.isEmpty()&&SERIES.equals(s.tab)){
+                    if(data.isEmpty()&&SERIES.equals(s.tab)&&(!source.canList(SERIES)||emptySeries)){
                         Map<String,String> shows=new LinkedHashMap<>();
                         for(Map.Entry<String,String> row:source.categories(MOVIE).entrySet()){
-                            String label=row.getValue().toUpperCase(Locale.ROOT);
-                            if(label.contains("SERIES")||label.contains("TV SHOW")||label.contains("SERIAL"))shows.put(row.getKey(),row.getValue());
+                            if(Grouping.shows(row.getValue()))shows.put(row.getKey(),row.getValue());
                         }
                         if(!shows.isEmpty()){data=shows;fallback=true;}
                     }
@@ -348,7 +436,7 @@ abstract class Browse extends Showcase {
                     later(mark,()->{
                         s.fromShows=viaMovies;
                         if(viaMovies)s.kind=MOVIE;else s.labels.put(ALL,s.tab.equals(MOVIE)?"All movies":"All series");
-                        s.labels.putAll(map);loaded();
+                        addGroups(map);loaded();
                     });
                 }catch(Exception e){later(mark,()->{message("Groups unavailable. Select to retry.");empty.setFocusable(true);empty.requestFocus();});}
             });
@@ -370,6 +458,7 @@ abstract class Browse extends Showcase {
             else if(s.initialized)status();
         }
         void focusCategory(){
+            if(!withRail||visible.isEmpty()){query.requestFocus();return;}
             rail.requestFocus();
             int p=visible.indexOf(s.category);
             if(p>=0)rail.setSelection(p);
@@ -379,7 +468,7 @@ abstract class Browse extends Showcase {
             // here so the first remote key acts on the highlighted item.
             if(results.isInTouchMode())results.requestFocusFromTouch();
             else results.requestFocus();
-            results.setSelection(p);
+            s.position=Math.max(0,p);results.setSelection(s.position/cols);
             into=false;
         }
         void activate(String id,boolean enter){
@@ -407,6 +496,11 @@ abstract class Browse extends Showcase {
         void appended(List<Item> batch){
             options.notifyDataSetChanged();
             if(!s.initialized)return;
+            if(s.live&&(!syncing()||!starredIds.isEmpty()&&!s.labels.containsKey(FAV))){
+                liveLabels();
+                if(!s.labels.containsKey(s.category)){s.change(ALL);ticket++;loading=false;}
+                filterRail();
+            }
             status();
             if(ALL.equals(s.category)||FAV.equals(s.category)){
                 if(s.live)localList(false);
@@ -417,20 +511,33 @@ abstract class Browse extends Showcase {
         }
         void fetch(){
             if(loading)return;
-            loading=true;retryPage=false;int version=++ticket,n=s.next;
+            loading=true;retryPage=filteredPage=false;int version=++ticket,n=s.next;
             String group=s.category,kind=s.kind,q=s.query;
             status();if(s.entries.isEmpty())message("Loading…");
             pool.execute(()->{
                 try{
-                    Portal.Page batch=source.listing(kind,group,q,n);
+                    // A locally hidden group can fill a whole provider page.
+                    // Advance past a short run, then ask before fetching more.
+                    int pageNo=n;
+                    Portal.Page response=source.listing(kind,group,q,pageNo);
+                    while(response.items.isEmpty()&&response.hasMore&&pageNo<n+3&&!source.closed){
+                        response=source.listing(kind,group,q,++pageNo);
+                    }
+                    final Portal.Page batch=response;
+                    final int after=pageNo+1;
                     later(mark,()->{
                         if(ticket!=version)return;
                         loading=false;int added=0;
                         for(Item i:batch.items)if(s.ids.add(i.key())){s.entries.add(i);added++;}
-                        s.next=n+1;s.total=batch.total;s.ready=true;
+                        s.next=after;s.total=batch.total;s.ready=true;
                         s.more=batch.hasMore&&added>0;
+                        filteredPage=retryPage=batch.hasMore&&batch.items.isEmpty();
                         if(q.isEmpty()&&s.total>=0)counts.put(kind+group,s.total);
-                        render(n==1);
+                        if(!batch.hasMore&&s.entries.isEmpty()&&q.isEmpty()&&!ALL.equals(group)&&s.labels.size()>1){
+                            s.labels.remove(group);s.change(s.labels.keySet().iterator().next());
+                            filter.setText("");filterRail();reload();return;
+                        }
+                        render(n==1||s.entries.size()==added);
                     });
                 }catch(Exception ex){
                     later(mark,()->{
@@ -445,13 +552,13 @@ abstract class Browse extends Showcase {
         void render(boolean restore){
             status();cards.notifyDataSetChanged();options.notifyDataSetChanged();
             if(s.entries.isEmpty()){
-                message(!s.query.isEmpty()?"No matches in this group":FAV.equals(s.category)?"Press Menu on a channel to add it here.":"No available titles in this group.");
+                message(retryPage?"Select to check the next page, or choose a group.":!s.query.isEmpty()?"No matches in this group":FAV.equals(s.category)?"Press Menu on a channel to add it here.":"No available titles in this group.");
                 updateSide(null);return;
             }
             message("");
             if(restore){
-                int p=Math.min(s.entries.size()-1,s.position);
-                if(into)focusItems(p);else results.setSelection(p);
+                int p=Math.min(s.entries.size()-1,s.position);s.position=p;
+                if(into)focusItems(p);else results.setSelection(p/cols);
                 updateSide(s.entries.get(p));
             }else if(highlight==null)updateSide(s.entries.get(0));
         }
@@ -469,7 +576,8 @@ abstract class Browse extends Showcase {
             if(s.guide)copy+="    •    Now and next";
             if(s.live&&pausedSync)copy+="    •    Sync paused. Select to retry";
             subtitle.setFocusable(retryPage||s.live&&pausedSync);
-            subtitle.setText(retryPage?"Select to retry loading more":copy);
+            if(split()&&pausedSync)copy="Retry sync";
+            subtitle.setText(retryPage?filteredPage?"Load more":"Retry loading":copy);
         }
         void choose(int p){
             if(p<0||p>=s.entries.size())return;
@@ -481,59 +589,139 @@ abstract class Browse extends Showcase {
         }
         void favorite(Item i){
             star(i);
-            if(FAV.equals(s.category))localList(false);
-            cards.notifyDataSetChanged();options.notifyDataSetChanged();updateSide(FAV.equals(s.category)&&!s.entries.contains(i)?null:i);
+            boolean showFavorites=!starredIds.isEmpty();
+            if(withRail!=hasGroups()){restore();return;}
+            if(s.labels.containsKey(FAV)!=showFavorites){
+                liveLabels();
+                if(FAV.equals(s.category)&&starredIds.isEmpty())s.change(ALL);
+                filterRail();
+            }
+            if(FAV.equals(s.category)||ALL.equals(s.category)){
+                s.position=Math.max(0,Math.min(s.position,s.entries.size()-1));localList(true);
+            }else{
+                cards.notifyDataSetChanged();options.notifyDataSetChanged();updateSide(i);
+            }
+        }
+        GradientDrawable tint(Item i){
+            int[] tones={0xff16576a,0xff24366a,0xff472e68,0xff7b3d3a,0xff135552,0xff69442f,0xff50253e};
+            GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                new int[]{tones[(i.name.hashCode()&0x7fffffff)%tones.length],0xff12121a});
+            g.setCornerRadius(d(9));return g;
+        }
+        void recentStrip(){
+            List<Item> history=recentChannels();
+            if(history.size()<2)return;
+            int n=Math.min(5,history.size());
+            bottom-=107;
+            text("Recently watched",19,bottom+5,620,28,18,TEXT,true);
+            for(int j=0;j<n;j++){
+                Item i=history.get(j);int x=19+930*j/n,w=930/n-9,y=bottom+36;
+                FrameLayout card=new FrameLayout(Browse.this);card.setBackground(tint(i));card.setClipToOutline(true);
+                box(layer,card,x,y,w,70);
+                int topicId=topic(i);
+                if(topicId>=0){
+                    card.addView(new Art(topicId),MATCH,MATCH);
+                    View veil=new View(Browse.this);
+                    veil.setBackground(new GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT,
+                        new int[]{0xca050509,0xad07070a,0x7207070a}));
+                    card.addView(veil,MATCH,MATCH);
+                }
+                if(!i.art.isEmpty()){
+                    ImageView icon=new ImageView(Browse.this);
+                    icon.setScaleType(ImageView.ScaleType.FIT_CENTER);icon.setPadding(d(7),d(8),d(4),d(8));
+                    card.addView(icon,dx(54),MATCH);
+                    Glide.with(Browse.this).load(i.art).fitCenter().into(icon);
+                }
+                LinearLayout copy=new LinearLayout(Browse.this);copy.setOrientation(LinearLayout.VERTICAL);
+                copy.setPadding(dx(i.art.isEmpty()?12:59),0,d(7),0);copy.setGravity(Gravity.CENTER_VERTICAL);
+                copy.addView(label(i.name,15,TEXT,true),MATCH,d(24));
+                copy.addView(label(i.now.isEmpty()?i.group:i.now,12,SUB,false),MATCH,d(21));
+                card.addView(copy,MATCH,MATCH);
+                card.setFocusable(true);card.setOnFocusChangeListener((v,f)->card.setForeground(f?shape(0,9,Color.WHITE):null));
+                card.setOnClickListener(v->{
+                    if(!valid()||!source.allowed(i))return;
+                    if(preview&&panes.get(0).item.equals(i)){watching();return;}
+                    origin=null;returnTo=()->browse(s,true,false);play(i,"");
+                });
+            }
         }
         void side(){
             if(!preview){
-                logo=text("",689,129,246,139,49,TEXT,true);logo.setGravity(Gravity.CENTER);
+                scene=new FrameLayout(Browse.this);scene.setClipToOutline(true);
+                box(layer,scene,SIDE,TOP,WIDE,PREVIEW_H);
+                scene.setOnClickListener(v->{if(highlight!=null)choose(s.position);});scene.setFocusable(false);
+                logo=label("",26,TEXT,true);logo.setGravity(Gravity.CENTER);
                 art=new ImageView(Browse.this);art.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                art.setPadding(d(22),d(15),d(22),d(15));box(layer,art,689,129,246,139);
+                art.setPadding(d(6),d(5),d(6),d(5));
             }else{
-                View hit=new View(Browse.this);box(layer,hit,689,129,246,139);
+                View hit=new View(Browse.this);box(layer,hit,SIDE,TOP,WIDE,PREVIEW_H);
                 hit.setOnClickListener(v->watching());hit.setFocusable(false);
-                TextView playing=text("  PLAYING    "+panes.get(0).item.name,690,243,244,25,12,TEXT,true);
-                playing.setBackgroundColor(0xaf070e18);playing.setOnClickListener(v->watching());
+                TextView live=text("LIVE",SIDE+10,TOP+10,47,22,13,TEXT,true);
+                live.setGravity(Gravity.CENTER);live.setBackground(shape(0xffcf2031,4,0));
+                TextView playing=text("  PLAYING    "+panes.get(0).item.name,SIDE,TOP+PREVIEW_H-29,WIDE,29,14,TEXT,true);
+                playing.setBackgroundColor(0xaf070e18);playing.setOnClickListener(v->watching());playing.setFocusable(false);
             }
-            station=text("",689,280,246,28,18,TEXT,true);
-            now=lines("",689,315,246,57,15,MINT,3,true);
-            next=lines("",689,379,246,54,14,SUB,3,false);
-            int room=(vh()-557)/48;
+            station=text("",SIDE,277,WIDE,26,19,TEXT,true);
+            now=text("",SIDE,305,WIDE,22,15,MINT,true);
+            next=text("",SIDE,328,WIDE,20,14,SUB,false);
+            watchButton=button("▶   Watch",SIDE,354,116,34,()->{if(highlight!=null)choose(s.position);});
+            watchButton.setOnKeyListener((v,k,e)->{
+                if(k!=KeyEvent.KEYCODE_DPAD_LEFT)return false;
+                if(e.getAction()==0)focusItems(s.position);
+                return true;
+            });
+            starButton=button("☆   Favorite",SIDE+125,354,130,34,()->{if(highlight!=null)favorite(highlight);});
+            if(available("mix"))button("Sports Mix",SIDE+264,354,126,34,()->section("mix"));
+            int room=(bottom-428)/46;
             if(room>0){
-                similarTitle=text("More in this group",689,506,246,29,15,TEXT,true);
-                for(int j=0;j<Math.min(room,8);j++){
-                    TextView b=button("",689,542+48*j,246,41,()->{});
+                similarTitle=text("More in this group",SIDE,396,WIDE,29,16,TEXT,true);
+                for(int j=0;j<room;j++){
+                    TextView b=button("",SIDE,428+46*j,WIDE,39,()->{});
                     b.setGravity(Gravity.CENTER_VERTICAL);b.setPadding(d(12),0,d(8),0);
                     b.setTextSize(0,d(14));
                     b.setOnClickListener(v->{if(v.getTag() instanceof Integer)choose((Integer)v.getTag());});
                     similar.add(b);
                 }
             }
-            starButton=button("☆   Favorite",689,445,246,40,()->{if(highlight!=null)favorite(highlight);});
+            updateSide(null);
         }
         void updateSide(Item i){
             if(station==null)return;
+            boolean changed=i!=highlight;
             highlight=i;station.setText(i==null?"":i.name);
             now.setText(i==null?"":i.now.isEmpty()?i.group:"Now    "+i.now);
             next.setText(i==null?"":i.next.isEmpty()?(i.now.isEmpty()?"":i.group):"Next    "+i.next);
             starButton.setVisibility(i==null?View.INVISIBLE:View.VISIBLE);
+            watchButton.setVisibility(starButton.getVisibility());
             if(similarTitle!=null){
                 int n=0;
                 if(i!=null)for(int ix=0;ix<s.entries.size()&&n<similar.size();ix++){
                     Item other=s.entries.get(ix);
                     if(!i.categoryId.equals(other.categoryId)||i.equals(other))continue;
                     TextView b=similar.get(n++);b.setVisibility(View.VISIBLE);
-                    b.setText(other.num+"    "+other.name);b.setTag(ix);
+                    b.setText(other.num+"    "+other.name+(other.now.isEmpty()?"":"    •    "+other.now));b.setTag(ix);
                 }
                 similarTitle.setVisibility(n==0?View.INVISIBLE:View.VISIBLE);
                 while(n<similar.size())similar.get(n++).setVisibility(View.INVISIBLE);
             }
-            if(i==null){if(logo!=null){logo.setVisibility(View.INVISIBLE);art.setVisibility(View.INVISIBLE);}return;}
-            starButton.setText(starred(i)?"★   In favorites":"☆   Add to favorites");
-            if(logo!=null){
-                logo.setVisibility(View.VISIBLE);art.setVisibility(View.VISIBLE);
-                int[] tones={0xff16576a,0xff24366a,0xff472e68,0xff7b3d3a,0xff135552};
-                GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{tones[(i.name.hashCode()&0x7fffffff)%tones.length],0xff19191e});g.setCornerRadius(d(12));logo.setBackground(g);
+            if(i==null){if(scene!=null)scene.setVisibility(View.INVISIBLE);return;}
+            starButton.setText(starred(i)?"★   Saved":"☆   Favorite");
+            if(scene!=null&&changed){
+                scene.setVisibility(View.VISIBLE);scene.removeAllViews();
+                scene.setBackground(tint(i));scene.setContentDescription("Watch "+i.name);
+                int index=topic(i);
+                if(index>=0){
+                    scene.addView(new Art(index),MATCH,MATCH);
+                    View tint=new View(Browse.this);
+                    tint.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0,0,0x13000000,0x95000000}));
+                    scene.addView(tint,MATCH,MATCH);
+                }
+                int gravity=index>=0?Gravity.BOTTOM|Gravity.START:Gravity.CENTER;
+                FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(dx(index>=0?102:176),d(index>=0?55:100),gravity);
+                if(index>=0){lp.leftMargin=dx(13);lp.bottomMargin=d(12);}
+                logo.setBackground(index>=0?shape(0xbc0a0c11,7,0):null);
+                scene.addView(logo,lp);scene.addView(art,new FrameLayout.LayoutParams(lp));
                 logo.setText(initials(i.name));Glide.with(Browse.this).clear(art);art.setImageDrawable(null);
                 if(!i.art.isEmpty()){
                     Glide.with(Browse.this).load(i.art).fitCenter().into(
@@ -568,80 +756,189 @@ abstract class Browse extends Showcase {
                 TextView name=(TextView)r.getChildAt(0),count=(TextView)r.getChildAt(1);
                 String value=s.labels.get(id);name.setText(value);
                 name.setTextColor(active?MINT:0xffd6dfeb);name.setTypeface(Typeface.create("sans-serif",active?Typeface.BOLD:Typeface.NORMAL));
-                if(value.length()>19){name.setSingleLine(false);name.setMaxLines(2);name.setTextSize(0,d(13));}
+                if(value.length()>15){name.setSingleLine(false);name.setMaxLines(2);name.setTextSize(0,d(13));}
                 else{name.setSingleLine(true);name.setTextSize(0,d(14));}
                 Integer n=counts.get(s.kind+id);
                 if(s.live){
                     if(FAV.equals(id))n=starredIds.size();
                     else if(!syncing())n=ALL.equals(id)?Integer.valueOf(channels.size()):byGroup.get(id);
                 }
-                count.setText(n==null?"":"  "+number(n));count.setTextColor(active?MINT:FAINT);
+                String pin=pinned.contains(Portal.groupKey(s.kind,id))?"  ★":"";
+                count.setText(pin+(n==null?"":"  "+number(n)));count.setTextColor(active?MINT:FAINT);
                 return r;
             }
         }
+        // A virtualized grid of whole rows. The selected poster grows into
+        // detail space in its own row, so adjacent titles stay selectable.
+        final class PosterRow extends LinearLayout {
+            int first;
+            PosterRow(){
+                super(Browse.this);setBaselineAligned(false);
+                setLayoutParams(new AbsListView.LayoutParams(MATCH,d(step)));
+                setPadding(0,d(3),0,d(5));
+                for(int j=0;j<cols;j++){
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(0,MATCH,1);
+                    if(j>0)lp.leftMargin=dx(8);
+                    addView(new PosterTile(),lp);
+                }
+            }
+            void bind(int position){
+                first=position*cols;
+                for(int j=0;j<cols;j++)((PosterTile)getChildAt(j)).bind(first+j);
+                highlight();
+            }
+            void highlight(){
+                for(int j=0;j<cols;j++){
+                    PosterTile t=(PosterTile)getChildAt(j);
+                    boolean open=first+j==s.position&&t.getVisibility()==VISIBLE;
+                    t.expand(open,open&&results.hasFocus());
+                }
+            }
+        }
+        final class PosterTile extends FrameLayout{
+            final ImageView poster=new ImageView(Browse.this);
+            final TextView caption=label("",14,TEXT,true),name=label("",18,TEXT,true),
+                meta=label("",13,MINT,true),summary=label("",13,SUB,false),action=label("",13,INK,true);
+            final LinearLayout info=new LinearLayout(Browse.this);
+            int index;Item bound;
+            boolean expanded;
+            PosterTile(){
+                super(Browse.this);setClipToOutline(true);
+                poster.setScaleType(ImageView.ScaleType.CENTER_CROP);addView(poster,MATCH,MATCH);
+                caption.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0,0xbb050509,0xf9050509}));
+                caption.setPadding(d(7),d(8),d(5),d(6));caption.setGravity(Gravity.BOTTOM|Gravity.START);
+                caption.setSingleLine(false);caption.setMaxLines(2);
+                addView(caption,new FrameLayout.LayoutParams(MATCH,d(58),Gravity.BOTTOM));
+                info.setOrientation(LinearLayout.VERTICAL);info.setGravity(Gravity.CENTER_VERTICAL);info.setVisibility(GONE);
+                name.setSingleLine(false);name.setMaxLines(2);info.addView(name,MATCH,WRAP);
+                info.addView(meta,MATCH,d(25));
+                summary.setSingleLine(false);summary.setMaxLines(step<170?1:2);
+                info.addView(summary,MATCH,WRAP);
+                action.setGravity(Gravity.CENTER);action.setBackground(shape(Color.WHITE,5,0));
+                LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dx(104),d(27));lp.topMargin=d(10);
+                info.addView(action,lp);addView(info,MATCH,MATCH);
+                setOnClickListener(v->{if(valid()&&index<s.entries.size()&&s.entries.get(index)==bound)choose(index);});
+                setOnLongClickListener(v->{if(valid())search(Browser.this::restore);return true;});
+                setFocusable(false);
+            }
+            void bind(int p){
+                index=p;
+                Item i=p<s.entries.size()?s.entries.get(p):null;
+                setVisibility(i==null?INVISIBLE:VISIBLE);
+                if(i==null){
+                    bound=null;Glide.with(Browse.this).clear(poster);return;
+                }
+                if(bound!=i){
+                    bound=i;setBackground(tint(i));setContentDescription(i.name);
+                    if(i.art.isEmpty()){Glide.with(Browse.this).clear(poster);poster.setImageDrawable(null);}
+                    else Glide.with(Browse.this).load(i.art).centerCrop().into(poster);
+                    caption.setText(i.name);name.setText(i.name);
+                    String year=Portal.first(i.data,"year");
+                    meta.setText((year.isEmpty()||year.equals("0")?"":year+"   ·   ")+i.group);
+                    summary.setText(i.description.equals(year)?"":i.description);
+                    summary.setVisibility(i.description.isEmpty()||i.description.equals(year)?GONE:VISIBLE);
+                }
+                long position=pref.getLong(scope+"position."+i.key()+".",0);
+                action.setText(position>0?"Continue  ›":"Details  ›");
+            }
+            void expand(boolean open,boolean focused){
+                setForeground(focused?shape(0,9,Color.WHITE):null);
+                if(expanded==open&&!open)return;
+                LinearLayout.LayoutParams lp=(LinearLayout.LayoutParams)getLayoutParams();
+                float weight=open?2.8f:1f;
+                if(lp.weight!=weight){lp.weight=weight;setLayoutParams(lp);}
+                int width=open?dx(108):MATCH;
+                if(poster.getLayoutParams().width!=width){
+                    ViewGroup.LayoutParams artLp=poster.getLayoutParams();artLp.width=width;poster.setLayoutParams(artLp);
+                }
+                if(open)info.setPadding(bound.art.isEmpty()?d(15):dx(119),0,d(10),0);
+                caption.setVisibility(open?GONE:VISIBLE);info.setVisibility(open?VISIBLE:GONE);
+                if(!expanded&&open){
+                    info.setAlpha(.4f);info.animate().alpha(1f).setDuration(120).start();
+                }
+                expanded=open;
+            }
+        }
+        final class AirTime extends View{
+            final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
+            Item channel;
+            AirTime(){super(Browse.this);}
+            void bind(Item item){channel=item;invalidate();}
+            @Override protected void onDraw(Canvas c){
+                if(channel==null)return;
+                long start=channel.startMs,end=channel.endMs,now=System.currentTimeMillis();
+                if(end<=start||now<start||now>=end)return;
+                float w=getWidth(),h=getHeight();
+                pen.setColor(0x66747484);c.drawRoundRect(0,0,w,h,h/2,h/2,pen);
+                pen.setColor(isSelected()?0xff107a69:MINT);
+                c.drawRoundRect(0,0,w*((now-start)/(float)(end-start)),h,h/2,h/2,pen);
+            }
+        }
+        android.content.res.ColorStateList rowColors(int normal,int focused){
+            return new android.content.res.ColorStateList(
+                new int[][]{{android.R.attr.state_selected},{android.R.attr.state_pressed},{}},
+                new int[]{focused,focused,normal});
+        }
+        final class ChannelRow extends LinearLayout {
+            final ImageView icon=new ImageView(Browse.this);
+            final TextView no=label("",13,MINT,true),channel=label("",16,TEXT,true),
+                program=label("",13,FAINT,false),current=label("",14,MINT,false),upcoming=label("",14,SUB,false);
+            final AirTime progress=new AirTime();
+            ChannelRow(){
+                super(Browse.this);setGravity(Gravity.CENTER_VERTICAL);setBaselineAligned(false);
+                setLayoutParams(new AbsListView.LayoutParams(MATCH,d(step)));
+                setPadding(d(7),0,d(8),0);
+                StateListDrawable bg=new StateListDrawable();
+                bg.addState(new int[]{android.R.attr.state_selected},shape(Color.WHITE,7,0));
+                bg.addState(new int[]{android.R.attr.state_pressed},shape(0xffbbebdf,7,0));
+                bg.addState(new int[]{},shape(INK,7,0));setBackground(bg);
+                icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                icon.setPadding(d(1),d(4),d(7),d(4));addView(icon,dx(44),d(step-5));
+                no.setTextColor(rowColors(MINT,0xff125448));addView(no,dx(51),MATCH);
+                LinearLayout body=new LinearLayout(Browse.this);body.setOrientation(LinearLayout.VERTICAL);
+                body.setGravity(Gravity.CENTER_VERTICAL);
+                channel.setTextColor(rowColors(TEXT,INK));program.setTextColor(rowColors(FAINT,0xff34343a));
+                body.addView(channel,MATCH,d(21));body.addView(program,MATCH,d(18));
+                addView(body,new LinearLayout.LayoutParams(0,MATCH,1));
+                if(s.guide){
+                    current.setTextColor(rowColors(MINT,0xff125448));upcoming.setTextColor(rowColors(SUB,INK));
+                    for(TextView txt:new TextView[]{current,upcoming}){
+                        txt.setSingleLine(false);txt.setMaxLines(2);txt.setPadding(d(6),0,0,0);
+                        addView(txt,new LinearLayout.LayoutParams(0,MATCH,1));
+                    }
+                }else{
+                    LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dx(48),d(4));lp.leftMargin=d(6);
+                    addView(progress,lp);
+                }
+            }
+            void bind(Item i){
+                no.setText((starred(i)?"★ ":"")+i.num);
+                channel.setText(i.name);
+                program.setText(s.guide||i.now.isEmpty()?i.group:i.now);
+                icon.setVisibility(i.art.isEmpty()?GONE:VISIBLE);
+                if(i.art.isEmpty()){Glide.with(Browse.this).clear(icon);icon.setImageDrawable(null);}
+                else Glide.with(Browse.this).load(i.art).fitCenter().into(icon);
+                if(s.guide){
+                    current.setText(i.now.isEmpty()?"—":i.now);
+                    upcoming.setText(i.next.isEmpty()?"—":i.next);
+                }else{
+                    progress.setVisibility(i.endMs>System.currentTimeMillis()&&i.startMs>0?VISIBLE:GONE);
+                    progress.bind(i);
+                }
+            }
+        }
         final class Content extends BaseAdapter{
-            public int getCount(){return s.entries.size();}
-            public Item getItem(int p){return s.entries.get(p);}
+            public int getCount(){return (s.entries.size()+cols-1)/cols;}
+            public Item getItem(int p){return s.entries.get(p*cols);}
             public long getItemId(int p){return p;}
             public View getView(int p,View old,ViewGroup parent){
-                Item i=getItem(p);
                 if(!s.live){
-                    FrameLayout tile=(FrameLayout)old;
-                    if(tile==null){
-                        tile=new FrameLayout(Browse.this);
-                        tile.setLayoutParams(new AbsListView.LayoutParams(MATCH,d(step)));
-                        tile.setPadding(d(4),d(4),d(4),d(4));
-                        tile.setBackground(rowBg(PANEL));
-                        TextView mask=label("",15,SUB,true);
-                        mask.setGravity(Gravity.CENTER);mask.setSingleLine(false);mask.setMaxLines(4);
-                        mask.setPadding(d(9),0,d(9),0);
-                        tile.addView(mask,MATCH,d(step-45));
-                        ImageView image=new ImageView(Browse.this);
-                        image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                        image.setBackground(shape(0x01000000,7,0));image.setClipToOutline(true);
-                        tile.addView(image,MATCH,d(step-45));
-                        TextView caption=label("",13,TEXT,true);caption.setSingleLine(false);caption.setMaxLines(2);
-                        caption.setPadding(d(4),0,d(4),0);
-                        tile.addView(caption,new FrameLayout.LayoutParams(MATCH,d(35),Gravity.BOTTOM));
-                    }
-                    TextView mask=(TextView)tile.getChildAt(0);mask.setText(i.name);
-                    GradientDrawable fallback=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{0xff283b59,0xff122032});
-                    fallback.setCornerRadius(d(6));mask.setBackground(fallback);
-                    ImageView image=(ImageView)tile.getChildAt(1);
-                    if(i.art.isEmpty()){Glide.with(Browse.this).clear(image);image.setImageDrawable(null);}
-                    else Glide.with(Browse.this).load(i.art).centerCrop().into(image);
-                    ((TextView)tile.getChildAt(2)).setText(i.name);
-                    return tile;
+                    PosterRow row=old instanceof PosterRow?(PosterRow)old:new PosterRow();
+                    row.bind(p);return row;
                 }
-                LinearLayout row=(LinearLayout)old;
-                if(row==null){
-                    row=new LinearLayout(Browse.this);row.setGravity(Gravity.CENTER_VERTICAL);
-                    row.setLayoutParams(new AbsListView.LayoutParams(MATCH,d(step)));
-                    row.setPadding(d(10),0,d(10),0);
-                    row.addView(label("",13,MINT,true),dx(54),MATCH);
-                    LinearLayout body=new LinearLayout(Browse.this);body.setOrientation(LinearLayout.VERTICAL);
-                    body.setGravity(Gravity.CENTER_VERTICAL);
-                    body.addView(label("",16,TEXT,true),MATCH,d(22));
-                    body.addView(label("",13,FAINT,false),MATCH,d(19));
-                    row.addView(body,new LinearLayout.LayoutParams(0,MATCH,1));
-                    if(s.guide){
-                        for(int j=0;j<2;j++){
-                            TextView v=label("",14,j==0?MINT:SUB,false);v.setSingleLine(false);v.setMaxLines(2);
-                            v.setPadding(d(6),0,0,0);row.addView(v,new LinearLayout.LayoutParams(0,MATCH,1));
-                        }
-                    }
-                }
-                row.setBackground(rowBg(p%2==0?PANEL:0xff111115));
-                TextView no=(TextView)row.getChildAt(0);
-                no.setText((starred(i)?"★ ":"")+i.num);
-                LinearLayout body=(LinearLayout)row.getChildAt(1);
-                ((TextView)body.getChildAt(0)).setText(i.name);
-                ((TextView)body.getChildAt(1)).setText(s.guide||i.now.isEmpty()?i.group:(ALL.equals(s.category)?i.group+"    ·    ":"")+i.now);
-                if(s.guide){
-                    ((TextView)row.getChildAt(2)).setText(i.now.isEmpty()?"—":i.now);
-                    ((TextView)row.getChildAt(3)).setText(i.next.isEmpty()?"—":i.next);
-                }
-                return row;
+                ChannelRow row=old instanceof ChannelRow?(ChannelRow)old:new ChannelRow();
+                row.bind(getItem(p));return row;
             }
         }
     }

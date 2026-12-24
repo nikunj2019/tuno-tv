@@ -12,7 +12,7 @@ import java.util.*;
 import java.util.concurrent.*;
 import static tv.indi.player.Portal.*;
 
-public final class MainActivity extends Browse {
+public final class MainActivity extends Customize {
     final List<Item> chosen=new ArrayList<>();
     final Map<String,Integer> positions=new HashMap<>();
     int limit=4;
@@ -41,7 +41,7 @@ public final class MainActivity extends Browse {
     }
     void setup(String message){
         int inset=(vh()-540)/2;
-        cancel();screen(channels.isEmpty()?this::finish:this::home,true);
+        cancel();screen(portal==null?this::finish:this::home,true);
         text("STALKER   /   MINISTRA",40,inset+84,460,25,14,MINT,true);
         text("Connect your portal",38,inset+115,540,56,39,TEXT,true);
         text("Use the details provided with your subscription.",40,inset+173,550,28,16,SUB,false);
@@ -56,7 +56,7 @@ public final class MainActivity extends Browse {
             pref.edit().putString("draftUrl",address).putString("draftMac",id).putString("draftSn",s).apply();
             connect(address,id,s,false);
         });
-        if(!channels.isEmpty())button("Back",278,inset+405,220,47,this::home);
+        if(portal!=null)button("Back",278,inset+405,220,47,this::home);
         if(preset.has("mac")||pref.contains("mac")){
             mac.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
             mac.setOnFocusChangeListener((v,f)->{
@@ -78,6 +78,8 @@ public final class MainActivity extends Browse {
         cancel();
         try{pending=new Portal(address,id,serial);}catch(Problem ex){setup(ex.getMessage());return;}
         Portal next=pending;
+        HomePrefs prefs=new HomePrefs(pref,scopeOf(next));
+        next.configure(prefs.hidden(),prefs.family());
         screen(()->setup("Connection canceled."),true);
         text("Opening Indi TV",40,inset+152,680,66,41,TEXT,true);
         TextView state=text(next.stage,41,inset+234,790,41,22,MINT,true);
@@ -103,24 +105,60 @@ public final class MainActivity extends Browse {
                     pending=null;
                     pref.edit().putString("url",address).putString("mac",id).putString("sn",serial)
                         .remove("draftUrl").remove("draftMac").remove("draftSn").apply();
-                    ready(next,result);
+                    ready(next,result,startup);
                     if(next.nextPage>0)loadRemaining(next);
-                    if(startup&&pref.getBoolean("auto",false)){
-                        Item last=last();if(last!=null)play(last,"");
-                    }
+
                 });
             }catch(Exception e){later(mark,()->setup(next.stage+"  •  "+Portal.explain(e)));}
         });
     }
-    void ready(Portal next,List<Item> result){
+    String scopeOf(Portal p){return Integer.toHexString((p.base+p.mac).hashCode())+".";}
+    long connectedAt;
+    final Runnable syncTimer=new Runnable(){
+        @Override public void run(){
+            if(portal==null||portal.closed)return;
+            if(front&&atHome()&&pending==null&&panes.isEmpty()&&SystemClock.elapsedRealtime()-connectedAt>=900000){
+                refreshPortal();return;
+            }
+            ui.postDelayed(this,60000);
+        }
+    };
+    void refreshPortal(){
+        if(portal==null||pending!=null)return;
+        String address=pref.getString("url",""),id=portal.mac,sn=portal.serial;
+        // Visibility edits and provider refreshes must never fall back to a stale session.
+        release();portal.close();portal=null;channels.clear();chosen.clear();catalogReset();
+        library=null;ui.removeCallbacks(syncTimer);
+        connect(address,id,sn,false);
+    }
+    @Override protected void onStart(){
+        super.onStart();
+        if(portal!=null&&pending==null&&atHome()&&SystemClock.elapsedRealtime()-connectedAt>=300000)refreshPortal();
+    }
+    @Override void applyHomeSettings(boolean reload){
+        if(reload)refreshPortal();else{catalogReset();home();}
+    }
+    void ready(Portal next,List<Item> result,boolean startup){
         release();if(portal!=null)portal.close();portal=next;partial=false;
-        scope=Integer.toHexString((next.base+next.mac).hashCode())+".";
+        scope=scopeOf(next);connectedAt=SystemClock.elapsedRealtime();
+        ui.removeCallbacks(syncTimer);ui.postDelayed(syncTimer,900000);
         previous=null;mixQuery="";sportsOnly=false;chosen.clear();positions.clear();channels.clear();channels.addAll(result);
-        partial=next.nextPage>0;catalogReset();home();
+        partial=next.nextPage>0;catalogReset();
+        library=new LibraryRows(next);library.live(channels,partial);
+        resumePending=-1;String target=startup?new HomePrefs(pref,scope).startup():HOME;
+        home();
+        startupPending=startup;
+        loadLibrary(()->{
+            if(startupPending&&atHome()&&(MOVIE.equals(target)||SERIES.equals(target))&&available(target))section(target);
+        });
+        if("last".equals(target)){
+            Item last=last();if(last!=null)play(last,"");
+            else if(partial)resumePending=page;
+        }else if(!HOME.equals(target)&&!MOVIE.equals(target)&&!SERIES.equals(target)&&available(target))section(target);
     }
     interface OnPage {void accept(List<Item> items);}
     OnPage updateRows;
-    boolean partial;
+    boolean partial;int resumePending=-1;
     boolean syncing(){return partial;}
     void retrySync(){
         if(!pausedSync||portal==null)return;
@@ -148,7 +186,12 @@ public final class MainActivity extends Browse {
                         channels.addAll(items);indexed(items);partial=!complete;
                         if(browser!=null)browser.appended(items);
                         if(updateRows!=null)updateRows.accept(items);
-                        if(complete)refreshShowcase();
+                        if(startupPending&&resumePending>=0&&atHome()){
+                            Item last=last();if(last!=null){resumePending=-1;play(last,"");}
+                        }
+                        if(complete||channels.size()==items.size()){
+                            library.live(channels,partial);refreshShowcase();
+                        }
                     });
                     if(!complete)Thread.sleep(150);
                 }
@@ -180,26 +223,27 @@ public final class MainActivity extends Browse {
         lines("Fit shows the whole picture. Fill crops the edges to use the entire screen.",491,y+120,403,74,17,TEXT,3,true);
         lines("For sports and news, Fit keeps scoreboards and tickers in view.",491,y+201,404,62,16,SUB,3,false);
         text("YOUR LIBRARY",491,y+278,397,26,13,MINT,true);
-        text(number(channels.size())+" channels   ·   "+portal.groups.size()+" groups",491,y+309,397,38,20,TEXT,true);
+        text(number(channels.size())+" live channels   ·   "+portal.groups.size()+" groups",491,y+307,404,28,16,TEXT,true);
+        button("Refresh from portal",490,y+337,406,36,this::refreshPortal);
         TextView[] rows=new TextView[6];
-        rows[0]=button("Change portal",34,y+61,403,46,()->setup(""));
-        rows[1]=button("Start on last channel     "+(pref.getBoolean("auto",false)?"On":"Off"),34,y+116,403,46,()->toggle("auto",false));
+        rows[0]=button("Customize Home",34,y+61,403,46,this::customize);
+        rows[1]=button("Change portal",34,y+116,403,46,()->setup(""));
         rows[2]=button("Auto reconnect     "+(pref.getBoolean("retry",true)?"On":"Off"),34,y+171,403,46,()->toggle("retry",true));
         rows[3]=button(videoFitLabel(),34,y+226,403,46,()->{toggleVideoFit();settingsAt(3);});
         rows[4]=button("Forget saved portal and history",34,y+281,403,46,()->{
             screen(this::settings,true);text("Clear all local settings and favorites?",40,174,820,52,30,TEXT,true);
             button("Cancel",40,255,160,45,this::settings).requestFocus();
             button("Clear data",221,255,160,45,()->{
-                if(portal!=null)portal.close();portal=null;channels.clear();chosen.clear();catalogReset();pref.edit().clear().putBoolean("useDefaults",false).apply();setup("");
+                if(portal!=null)portal.close();portal=null;library=null;ui.removeCallbacks(syncTimer);channels.clear();chosen.clear();catalogReset();pref.edit().clear().putBoolean("useDefaults",false).apply();setup("");
             });
         });
         rows[5]=button("About Indi TV",34,y+336,403,46,()->{
-            screen(this::settings,false);text("Indi TV   /   0.3.0 preview",40,77,800,56,32,TEXT,true);
+            screen(this::settings,false);text("Indi TV   /   0.4.0 preview",40,77,800,56,32,TEXT,true);
             TextView v=text("Based on IPTVnator  •  4gray/iptvnator\n\n"+getString(R.string.notice),40,140,870,vh()-210,14,SUB,false);
             v.setSingleLine(false);keys("Back","Settings");
         });
         for(TextView t:rows){t.setGravity(Gravity.CENTER_VERTICAL);t.setPadding(d(16),0,0,0);}
-        rows[active].requestFocus();hint("Indi TV  0.3.0     •     Stalker / Ministra");
+        rows[active].requestFocus();hint("Indi TV  0.4.0     •     Stalker / Ministra");
     }
     void toggle(String k,boolean def){pref.edit().putBoolean(k,!pref.getBoolean(k,def)).apply();settingsAt("auto".equals(k)?1:2);}
 
@@ -337,8 +381,7 @@ public final class MainActivity extends Browse {
             matches.clear();
             for(Item i:channels){
                 if(sportsOnly){
-                    String g=i.group.toLowerCase(Locale.ROOT);
-                    if(!(g.contains("sport")||g.contains("cricket")||g.contains("football")||g.contains("tennis")||g.contains("ppv")))continue;
+                    if(!Grouping.sports(i.group)&&!Grouping.sports(i.name))continue;
                 }
                 if(i.matches(mixQuery))matches.add(i);
             }
@@ -365,10 +408,13 @@ public final class MainActivity extends Browse {
         clear(onBack);layer.setBackgroundColor(INK);navigation(SEARCH);
         text("Search everything",30,68,328,45,28,TEXT,true);
         String[] scopes={"Everything","Live TV","Movies","Series"};
+        String[] ids={"",LIVE,MOVIE,SERIES};int visible=0;
+        for(int n=0;n<ids.length;n++)if(n==0||available(ids[n]))visible++;
         EditText q=input("Search titles, channels, numbers or languages",value,30,124,900);
         for(int j=0;j<scopes.length;j++){
+            if(j>0&&!available(ids[j]))continue;
             int pos=j;
-            TextView b=button(scopes[j],423+128*j,74,123,36,()->find(onBack,q.getText().toString(),pos,-1));
+            TextView b=button(scopes[j],935-128*visible--,74,123,36,()->find(onBack,q.getText().toString(),pos,-1));
             if(j==scopeIndex){
                 b.setTextColor(MINT);b.setBackground(shape(AQUA,9,MINT));
                 b.setOnFocusChangeListener((v,f)->{b.setBackground(shape(f?MINT:AQUA,9,MINT));b.setTextColor(f?INK:MINT);});
@@ -403,7 +449,7 @@ public final class MainActivity extends Browse {
         updateRows=items->refresh.run();
         Runnable run=()->{
             int rev=++revision;String term=q.getText().toString().trim();
-            boolean online=term.length()>=2&&scopeIndex!=1;
+            boolean online=term.length()>=2&&scopeIndex!=1&&(available(MOVIE)||available(SERIES)||library.loading);
             status[0]=online?"    •    Checking the portal…":"";
             remote.clear();refresh.run();
             if(online)ui.postDelayed(()->{
@@ -413,7 +459,7 @@ public final class MainActivity extends Browse {
                     for(String type:new String[]{MOVIE,SERIES}){
                         if(scopeIndex==2&&type.equals(SERIES))continue;
                         try{
-                            if(owner.categories(type).isEmpty()&&type.equals(SERIES))continue;
+                            owner.categories(type);if(!owner.canList(type))continue;
                             for(Item it:owner.listing(type,"*",term,1).items){
                                 if(scopeIndex==3&&MOVIE.equals(type)&&!isShow(it))continue;
                                 matches.put(it.key(),it);
@@ -437,6 +483,7 @@ public final class MainActivity extends Browse {
             title.contains("SERIES")||title.contains("TV SHOW");
     }
     void details(Item item,Runnable parent){
+        if(library!=null&&portal.allowed(item))library.validated.put(item.key(),item);
         screen(parent,false);int mark=page;
         redraw=()->details(item,parent);returnTo=parent;
         fade(0xff102739,INK,0,63,MATCH,vh()-63,true);
@@ -464,20 +511,32 @@ public final class MainActivity extends Browse {
                 List<Item> episodes=new ArrayList<>();
                 try{
                     List<Item> seasons=item.data.optJSONArray("series")!=null&&item.data.optJSONArray("series").length()>0?
-                        Collections.singletonList(item):p.catalog(item.type,"",1,item.id);
+                        Collections.singletonList(item):p.seasons(item);
                     for(Item season:seasons){
                         JSONArray a=season.data.optJSONArray("series");
                         if(a==null){if(!season.cmd.isEmpty())episodes.add(season);continue;}
                         for(int k=0;k<a.length();k++){
                             JSONObject d=new JSONObject(season.data.toString());
                             String ep=a.optString(k,""+(k+1));d.put("episode",ep);
-                            d.put("name",season.name+"    •    Episode "+ep);episodes.add(new Item(MOVIE,d,Collections.emptyMap()));
+                            d.put("name",season.name+"    •    Episode "+ep);episodes.add(p.episode(season,d));
                         }
                     }
                 }catch(Exception ignored){}
                 later(mark,()->{
                     about.setText(episodes.isEmpty()?"No supported episodes available.":"Select an episode");
-                    if(!episodes.isEmpty())rows(episodes,39,284,532,vh()-340,false,"episodes."+item.id,i->play(i,i.data.optString("episode",""))).requestFocus();
+                    if(!episodes.isEmpty()){
+                        String key="episodes."+item.id;
+                        for(History.Record r:History.read(pref.getString(scope+"continue","[]"))){
+                            if(!r.matches(item))continue;
+                            for(int n=0;n<episodes.size();n++){
+                                Item entry=episodes.get(n);
+                                if(entry.id.equals(r.season)&&entry.data.optString("episode","").equals(r.episode)){
+                                    positions.put(key,n);about.setText("Resume   ·   "+entry.name);break;
+                                }
+                            }
+                        }
+                        rows(episodes,39,284,532,vh()-340,false,key,i->play(i,i.data.optString("episode",""),item)).requestFocus();
+                    }
                 });
             });
         }
@@ -487,13 +546,18 @@ public final class MainActivity extends Browse {
         }
         keys("Back","Return to catalog");
     }
+    @Override public boolean dispatchTouchEvent(MotionEvent event){
+        if(event.getAction()==MotionEvent.ACTION_DOWN){startupPending=false;resumePending=-1;}
+        return super.dispatchTouchEvent(event);
+    }
     @Override public boolean dispatchKeyEvent(KeyEvent event){
+        if(event.getAction()==KeyEvent.ACTION_DOWN){startupPending=false;resumePending=-1;}
         int k=event.getKeyCode();boolean down=event.getAction()==KeyEvent.ACTION_DOWN;
         boolean ok=k==23||k==66;
         if(k==4)return super.dispatchKeyEvent(event);
         if(ok&&!down&&held){held=false;return true;}
         if(ok&&down&&event.getRepeatCount()==0)held=false;
-        if(!channels.isEmpty()&&!selecting&&pending==null&&(k==84||!(getCurrentFocus() instanceof EditText))){
+        if(portal!=null&&!customizing&&!selecting&&pending==null&&(k==84||!(getCurrentFocus() instanceof EditText))){
             if(k==84||(ok&&event.isLongPress())){
                 if(down&&!held){
                     held=ok;

@@ -7,6 +7,7 @@ import java.io.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.regex.Pattern;
 import com.google.gson.stream.JsonReader;
 import com.google.gson.stream.JsonToken;
 
@@ -40,7 +41,7 @@ final class Portal {
         private final String searchable;
         private final Object liveCatalog;
         volatile String now="",next="";
-        volatile long guideValidUntil;
+        volatile long guideValidUntil,startMs,endMs;
         boolean guideFresh(){return System.currentTimeMillis()<guideValidUntil;}
         Item(String type,JSONObject d,Map<String,String> groups){this(type,d,groups,null,"");}
         Item(String type,JSONObject d,Map<String,String> groups,HttpUrl origin,String category){
@@ -50,7 +51,10 @@ final class Portal {
             String title=first(d,"name","title");
             name=title.isEmpty()?"Untitled":title;
             num=first(d,"number");
-            String raw=first(d,"tv_genre_id","category_id","genre_id");
+            String raw=live()?first(d,"tv_genre_id","category_id","genre_id"):
+                first(d,"category_id","genre_id","tv_genre_id");
+            // Some panels send 0 or * instead of a group on scoped results.
+            if("*".equals(raw)||("0".equals(raw)&&!groups.containsKey("0")))raw="";
             categoryId=raw.isEmpty()&&!"*".equals(category)?category:raw;
             String label=groups.get(categoryId);
             if(label==null)label=first(d,"genre","category_name");
@@ -172,12 +176,22 @@ final class Portal {
         .followRedirects(false).followSslRedirects(false).build();
     final String mac, base, serial;
     final HttpUrl origin;
-    private final Map<String,Map<String,String>> categoryIndex=new ConcurrentHashMap<>();
-    private final Map<String,Set<String>> lockedGroups=new ConcurrentHashMap<>();
+    private final Map<String,GroupIndex> categoryIndex=new ConcurrentHashMap<>();
     private final Object vodLoad=new Object(),seriesLoad=new Object();
     volatile String endpoint,token="";
     volatile boolean closed;
-    final Map<String,String> groups=new LinkedHashMap<>();
+    volatile Map<String,String> groups=Collections.emptyMap();
+    private volatile Set<String> localHidden=Collections.emptySet();
+    private volatile boolean parental;
+
+    // Configure before connecting. Avoid sharing a mutable preferences set with
+    // catalog readers. Settings changes take effect with a new portal session.
+    synchronized void configure(Set<String> hidden,boolean family){
+        if(endpoint!=null)throw new IllegalStateException("Configure a new connection");
+        localHidden=Collections.unmodifiableSet(new HashSet<>(hidden));
+        parental=family;
+    }
+    static String groupKey(String kind,String id){return kind+"."+id;}
     Portal(String url,String mac,String serial) throws Problem {
         HttpUrl u=HttpUrl.parse(url);
         if(u==null||!u.username().isEmpty()||!u.password().isEmpty()||u.query()!=null||u.fragment()!=null)
@@ -324,15 +338,16 @@ final class Portal {
         int index=0;
         for(String url:endpoints(base)){
             if(closed)throw new InterruptedException();
-            categoryIndex.clear();lockedGroups.clear();
-            endpoint=url;token="";streamLimit=0;groups.clear();seen.clear();visibleSeen=0;nextPage=0;total=Integer.MAX_VALUE;
+            categoryIndex.clear();
+            endpoint=url;token="";streamLimit=0;groups=Collections.emptyMap();seen.clear();visibleSeen=0;nextPage=0;total=Integer.MAX_VALUE;
             stage="Finding the portal   •   Route "+(++index);
             try{
                 JSONArray list;
                 try{list=rows(call(LIVE,"get_genres"));}
                 catch(Expired e){renew("");stage="Loading channel groups";list=rows(api(LIVE,"get_genres"));}
                 catch(JSONException e){renew("");stage="Loading channel groups";list=rows(api(LIVE,"get_genres"));}
-                groups.putAll(indexCategories(LIVE,list));
+                groups=indexCategories(LIVE,list);
+                if(!canList(LIVE))return Collections.emptyList();
                 return initialChannels();
             }catch(Problem|InterruptedException|javax.net.ssl.SSLException|java.net.UnknownHostException e){
                 throw e;
@@ -353,6 +368,7 @@ final class Portal {
     List<Item> initialChannels()throws Exception{
         boolean pagedFirst=!token.isEmpty();
         Exception failure=null;
+        boolean received=false;
         String failedAt="";
         for(int attempt=0;attempt<2;attempt++){
             boolean paged=attempt==0?pagedFirst:!pagedFirst;
@@ -361,11 +377,14 @@ final class Portal {
                 if(paged){
                     nextPage=1;
                     List<Item> first=more();
-                    if(!first.isEmpty())return first;
+                    received=true;
+                    if(!first.isEmpty()||nextPage>0||!seen.isEmpty())return first;
                 }else{
                     Map<String,Item> batch=new LinkedHashMap<>();
-                    add(batch,rows(api(LIVE,"get_all_channels")),LIVE);
-                    if(!batch.isEmpty())return new ArrayList<>(batch.values());
+                    JSONArray rows=rows(api(LIVE,"get_all_channels"));
+                    received=true;
+                    add(batch,rows,LIVE);
+                    if(rows.length()>0)return new ArrayList<>(batch.values());
                 }
             }catch(InterruptedException|Problem|Expired|javax.net.ssl.SSLException e){throw e;}
             catch(Exception e){
@@ -373,8 +392,10 @@ final class Portal {
             }
             nextPage=0;seen.clear();visibleSeen=0;total=Integer.MAX_VALUE;
         }
-        if(failure!=null){stage=failedAt;throw failure;}
-        throw new Problem("The portal returned no playable channels. Check your subscription.");
+        // An authorized but empty live lineup is valid for a VOD-only account.
+        // Network, profile and authorization errors must not count as success.
+        if(!received&&failure!=null){stage=failedAt;throw failure;}
+        return Collections.emptyList();
     }
 
     // A full lineup can exceed the ordinary 8 MiB response ceiling. Stream and
@@ -484,53 +505,132 @@ final class Portal {
         nextPage=(newIds==0||seen.size()>=total||seen.size()>=MAX_CHANNELS)?0:nextPage+1;
         return result;
     }
+    private static final String[] DENY_FLAGS={"censored","locked","disabled","blocked","hidden","deleted",
+        "is_censored","is_locked","is_disabled","is_blocked","is_hidden","is_deleted"};
+    private static final String[] ALLOW_FLAGS={"enabled","is_enabled","available","is_available","active","is_active"};
+    private static final String[] ADULT_FLAGS={"adult","is_adult","adult_content"};
+    private static final Pattern MATURE=Pattern.compile(
+        "(?i)(?:^|[^\\p{L}\\p{N}])(?:adults?|xxx|porn(?:ography)?|erotic(?:a)?|nsfw|18\\s*\\+|\\+\\s*18)(?:$|[^\\p{L}\\p{N}])");
+    static boolean adult(String name){return name!=null&&MATURE.matcher(name).find();}
+    static boolean adult(Item item){return markedAdult(item.data)||adult(item.group)||adult(item.name);}
+    private static boolean flag(JSONObject row,String[] fields,boolean positive){
+        for(String key:fields){
+            Object v=row.opt(key);
+            if(v==null||v==JSONObject.NULL)continue;
+            String val=v.toString().trim();
+            if(positive?("1".equals(val)||"true".equalsIgnoreCase(val)||"yes".equalsIgnoreCase(val)):
+                    ("0".equals(val)||"false".equalsIgnoreCase(val)||"no".equalsIgnoreCase(val)))return true;
+        }
+        return false;
+    }
     private static boolean restricted(JSONObject row){
-        return row.optInt("censored")==1||row.optInt("locked")==1
-            ||row.optBoolean("censored")||row.optBoolean("locked");
+        String status=row.optString("status","");
+        return flag(row,DENY_FLAGS,true)||flag(row,ALLOW_FLAGS,false)||"disabled".equalsIgnoreCase(status)
+            ||"blocked".equalsIgnoreCase(status)||"locked".equalsIgnoreCase(status);
+    }
+    private static boolean markedAdult(JSONObject row){
+        return flag(row,ADULT_FLAGS,true)||row.optInt("age_limit")>=18;
+    }
+    private static int groupCount(JSONObject row){
+        String value=first(row,"count","total_items","items_count","channels_count","movies_count","series_count");
+        if(value.isEmpty())return -1;
+        try{return Integer.parseInt(value);}catch(NumberFormatException ignored){return -1;}
+    }
+
+    // Publish the whole category decision at once. An empty get_categories response
+    // permits uncategorized titles. A non-empty response filtered down to zero does
+    // not. In particular, an All or search request cannot undo a denied group.
+    private static final class GroupIndex {
+        final Map<String,String> available,visible;
+        final boolean filtered,ungrouped;
+        GroupIndex(Map<String,String> provider,Map<String,String> display,boolean filtered,boolean ungrouped){
+            this.available=Collections.unmodifiableMap(provider);
+            this.visible=Collections.unmodifiableMap(display);
+            this.filtered=filtered;
+            this.ungrouped=ungrouped;
+        }
+        boolean canList(){return ungrouped||!visible.isEmpty();}
+        boolean permits(String id){
+            if(!canList())return false;
+            if(ungrouped)return true;
+            if(id.isEmpty())return !filtered;
+            return visible.containsKey(id);
+        }
     }
     private Map<String,String> indexCategories(String kind,JSONArray rows){
-        Map<String,String> index=new LinkedHashMap<>();
-        Set<String> hidden=new HashSet<>();
+        Map<String,String> available=new LinkedHashMap<>();
+        Set<String> denied=new HashSet<>(),zeroes=new HashSet<>();
+        boolean counted=false;
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
-            String id=first(row,"id","category_id","genre_id");
-            if(id.isEmpty()||id.equals("*"))continue;
-            if(restricted(row)){hidden.add(id);index.remove(id);continue;}
-            String label=first(row,"title","name","category_name");
-            if(!label.isEmpty()&&!hidden.contains(id))index.put(id,label);
+            if(row==null)continue;
+            String id=first(row,"id","category_id","genre_id","tv_genre_id");
+            String label=first(row,"title","name","category_name","genre");
+            if(restricted(row)||(parental&&(markedAdult(row)||adult(label)))){
+                denied.add(id);available.remove(id);continue;
+            }
+            if(id.isEmpty()||id.equals("*")||denied.contains(id))continue;
+            int count=groupCount(row);
+            if(count>0)counted=true;
+            if(count==0)zeroes.add(id);
+            available.put(id,label.isEmpty()?"Group "+id:label);
         }
-        lockedGroups.put(kind,Collections.unmodifiableSet(hidden));
-        Map<String,String> snapshot=Collections.unmodifiableMap(index);
-        categoryIndex.put(kind,snapshot);
-        return snapshot;
+        // Some panels use count=0 for every category. Only trust zeros if at
+        // least one real category in the same response supplies a positive count.
+        if(counted)available.keySet().removeAll(zeroes);
+        Map<String,String> visible=new LinkedHashMap<>();
+        for(Map.Entry<String,String> e:available.entrySet()){
+            if(!localHidden.contains(groupKey(kind,e.getKey())))visible.put(e.getKey(),e.getValue());
+        }
+        boolean filtered=!denied.isEmpty()||visible.size()!=available.size();
+        GroupIndex index=new GroupIndex(available,visible,filtered,!filtered&&available.isEmpty());
+        categoryIndex.put(kind,index);
+        return index.visible;
     }
     // Category identity is (connection, type, provider ID). Duplicate or translated
     // titles are distinct categories. Always retain the order sent by the portal.
     Map<String,String> categories(String kind)throws Exception{
         if(closed)throw new InterruptedException();
-        if(LIVE.equals(kind))return Collections.unmodifiableMap(groups);
+        if(LIVE.equals(kind))return groups;
         synchronized(MOVIE.equals(kind)?vodLoad:seriesLoad){
-            Map<String,String> cached=categoryIndex.get(kind);
-            if(cached!=null)return cached;
+            GroupIndex cached=categoryIndex.get(kind);
+            if(cached!=null)return cached.visible;
             JSONArray all=rows(api(kind,"get_categories"));
             if(closed)throw new InterruptedException();
             return indexCategories(kind,all);
         }
     }
-    private boolean hidden(String type,String id){
-        Set<String> locked=lockedGroups.get(type);
-        return locked!=null&&locked.contains(id);
+    // These accessors never initiate network traffic or wait for catalog I/O.
+    Map<String,String> availableGroups(String kind){
+        GroupIndex index=categoryIndex.get(kind);
+        return index==null?Collections.emptyMap():index.available;
+    }
+    boolean canList(String kind){
+        GroupIndex index=categoryIndex.get(kind);
+        return index!=null&&index.canList();
+    }
+    boolean allowed(Item item){
+        return item!=null&&!closed&&!restricted(item.data)&&visible(item);
+    }
+    private boolean visible(Item item){
+        GroupIndex index=categoryIndex.get(item.type);
+        if(index==null||!index.permits(item.categoryId)||localHidden.contains(groupKey(item.type,item.categoryId)))return false;
+        return !parental||!adult(item);
     }
     private static final String[] LIVE_KEYS={"id","name","title","number","tv_genre_id","category_id","genre_id",
-        "genre","category_name","cmd","cur_playing","logo","screenshot_uri","cover","poster_url","use_http_tmp_link","use_load_balancing"};
+        "genre","category_name","cmd","cur_playing","logo","screenshot_uri","cover","poster_url","use_http_tmp_link",
+        "use_load_balancing","adult","is_adult","adult_content","age_limit"};
     private static final Set<String> BULK_KEYS=new HashSet<>(Arrays.asList(LIVE_KEYS));
-    static{BULK_KEYS.add("locked");BULK_KEYS.add("censored");}
+    static{
+        Collections.addAll(BULK_KEYS,DENY_FLAGS);Collections.addAll(BULK_KEYS,ALLOW_FLAGS);
+        BULK_KEYS.add("status");
+    }
     private Item item(String type,JSONObject row,String selected){
         if(row==null||first(row,"id").isEmpty()||restricted(row))return null;
-        Map<String,String> index=categoryIndex.get(type);
-        if(index==null)index=Collections.emptyMap();
-        Item item=new Item(type,row,index,origin,selected);
-        return hidden(type,item.categoryId)?null:item;
+        GroupIndex index=categoryIndex.get(type);
+        if(index==null)return null;
+        Item item=new Item(type,row,index.visible,origin,selected);
+        return visible(item)?item:null;
     }
     void add(Map<String,Item> out,JSONArray rows,String kind)throws Exception{
         add(out,rows,kind,"*");
@@ -538,8 +638,9 @@ final class Portal {
     private void add(Map<String,Item> out,JSONArray rows,String kind,String category)throws Exception{
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
-            if(row==null||restricted(row))continue;
+            if(row==null)continue;
             if(LIVE.equals(kind)){
+                if(restricted(row))continue;
                 JSONObject slim=new JSONObject();
                 for(String k:LIVE_KEYS)if(!row.isNull(k))slim.put(k,row.get(k));
                 row=slim;
@@ -552,7 +653,10 @@ final class Portal {
     Page listing(String kind,String category,String query,int page)throws Exception{
         if(page<1)throw new IllegalArgumentException("Expected a one-based page");
         String selected=category==null||category.isEmpty()?"*":category;
-        if(hidden(kind,selected))return new Page(Collections.emptyList(),0,false);
+        categories(kind);
+        GroupIndex index=categoryIndex.get(kind);
+        if(index==null||!index.canList()||(!"*".equals(selected)&&!index.visible.containsKey(selected)))
+            return new Page(Collections.emptyList(),0,false);
         List<String> args=new ArrayList<>(Arrays.asList("category",selected,"p",Integer.toString(page)));
         if(LIVE.equals(kind))Collections.addAll(args,"genre",selected,"sortby","number");
         if(MOVIE.equals(kind))Collections.addAll(args,"genre","0");
@@ -568,32 +672,57 @@ final class Portal {
         boolean more=data.length()>0;
         if(size>0&&data.length()<size)more=false;
         if(count>=0&&(long)page*Math.max(size,data.length())>=count)more=false;
+        if("*".equals(selected)&&(index.filtered||parental))count=-1;
         return new Page(new ArrayList<>(out.values()),count,more);
     }
     List<Item> catalog(String kind,String term,int page,String movie)throws Exception{
+        return catalog(kind,term,page,movie,"*");
+    }
+    // Season rows often omit the parent category. Inherit it only on a
+    // request scoped to a known, visible title, never on 'All' or search.
+    List<Item> seasons(Item parent)throws Exception{
+        if(!allowed(parent))return Collections.emptyList();
+        return catalog(parent.type,"",1,parent.id,parent.categoryId);
+    }
+    Item episode(Item season,JSONObject data)throws Problem{
+        if(allowed(season)){
+            Item episode=item(season.type,data,season.categoryId);
+            if(episode!=null)return episode;
+        }
+        throw new Problem("This episode is unavailable.");
+    }
+    private List<Item> catalog(String kind,String term,int page,String movie,String group)throws Exception{
         if(movie.isEmpty())return listing(kind,"*",term,page).items;
+        categories(kind);
+        if(!canList(kind))return Collections.emptyList();
         List<String> args=new ArrayList<>(Arrays.asList("category","*","p",""+page,"sortby","added","movie_id",movie));
         if(!term.isEmpty())Collections.addAll(args,"search",term);
         Map<String,Item> out=new LinkedHashMap<>();
-        add(out,rows(api(kind,"get_ordered_list",args.toArray(new String[0]))),kind);
+        add(out,rows(api(kind,"get_ordered_list",args.toArray(new String[0]))),kind,group);
         return new ArrayList<>(out.values());
     }
     void guide(Item channel)throws Exception{
         JSONArray a=rows(api(LIVE,"get_short_epg","ch_id",channel.id,"size","2"));
         long now=System.currentTimeMillis();
         long expiry=now+300000L;
+        channel.startMs=channel.endMs=0;
         if(a.length()>0){
             JSONObject current=a.getJSONObject(0);
             channel.now=current.optString("name");
-            long end=current.optLong("stop_timestamp",0);
-            if(end>0&&end<10000000000L)end*=1000;
+            long start=millis(current.optLong("start_timestamp",0));
+            long end=millis(current.optLong("stop_timestamp",0));
+            long duration=current.optLong("duration",0);
+            if(start>0&&end==0&&duration>0&&duration<=86400)end=start+duration*1000;
+            if(start>0&&end>start){channel.startMs=start;channel.endMs=end;}
             if(end>now)expiry=Math.min(expiry,end);
         }
         channel.next=a.length()>1?a.getJSONObject(1).optString("name"):"";
         channel.guideValidUntil=expiry;
     }
+    private static long millis(long stamp){return stamp>0&&stamp<10000000000L?stamp*1000:stamp;}
     static String clean(String cmd){return cmd.trim().replaceFirst("(?i)^(ffmpeg|ffrt|auto|ffrt2)\\s+","").split("\\s+")[0];}
     String resolve(Item item,String ep)throws Exception{
+        if(!allowed(item))throw new Problem("This title is no longer available.");
         String src=clean(item.cmd);
         boolean direct=src.startsWith("http")&&!src.matches("(?i)https?://(localhost|127\\.0\\.0\\.1)([:/].*)?");
         boolean fallback=ep.isEmpty()&&direct&&item.data.optInt("use_http_tmp_link")==0&&item.data.optInt("use_load_balancing")==0;

@@ -293,4 +293,124 @@ public class PortalTest {
         }
         assertEquals(0,p.streamLimit);
     }
+
+    @Test public void accountAndLocalChoicesHaveIndependentScopes()throws Exception{
+        Set<String> user=new HashSet<>(Collections.singleton(Portal.groupKey(Portal.LIVE,"22")));
+        p.configure(user,true);
+        user.clear(); // Preference mutations cannot change a running connection.
+        send("{'js':[{'id':'*','title':'All'},{'id':22,'title':'Local picks'},{'id':23,'title':'Community'},"
+            +"{'id':24,'title':'Disabled','enabled':'0'},{'id':25,'title':'Archived','disabled':true},"
+            +"{'id':26,'title':'FOR ADULTS'},{'id':27,'title':'Special','adult':1},"
+            +"{'id':28,'title':'Locked','locked':1},{'id':28,'title':'Duplicate'}]}");
+        send("{'js':[{'id':1,'tv_genre_id':22},{'id':2,'tv_genre_id':23},{'id':3,'tv_genre_id':24},"
+            +"{'id':4,'tv_genre_id':25},{'id':5,'tv_genre_id':26},{'id':6,'tv_genre_id':27},"
+            +"{'id':7,'tv_genre_id':28},{'id':8,'tv_genre_id':29},{'id':9}]}");
+        List<Portal.Item> items=p.connect();
+        assertEquals(1,items.size());assertEquals("Community",items.get(0).group);
+        assertEquals(Collections.singleton("23"),p.groups.keySet());
+        assertEquals(Arrays.asList("22","23"),new ArrayList<>(p.availableGroups(Portal.LIVE).keySet()));
+        assertTrue(p.canList(Portal.LIVE));assertTrue(p.allowed(items.get(0)));
+        for(String group:new String[]{"22","24","25","26","27","28","29"}){
+            assertTrue(p.listing(Portal.LIVE,group,"",1).items.isEmpty());
+        }
+        assertEquals(2,server.getRequestCount());
+        send("{'js':[{'id':22,'title':'Different catalog'}]}");
+        assertEquals("Different catalog",p.categories(Portal.MOVIE).get("22"));
+        try{p.availableGroups(Portal.LIVE).clear();fail("Mutable group snapshot");}
+        catch(UnsupportedOperationException expected){}
+    }
+    @Test public void noGroupsCanStillServeUngroupedCatalogs()throws Exception{
+        send("{'js':[]}");send("{'js':[{'id':1,'name':'Unsorted','tv_genre_id':42}]}");
+        assertEquals("Unsorted",p.connect().get(0).name);
+        assertTrue(p.canList(Portal.LIVE));assertTrue(p.groups.isEmpty());
+        send("{'js':[]}");send("{'js':[{'id':8,'name':'Independent'}]}");
+        assertEquals("Independent",p.listing(Portal.MOVIE,"*","",1).items.get(0).name);
+        assertTrue(p.canList(Portal.MOVIE));
+        send("{'js':[{'id':7,'enabled':false,'title':'Removed'}]}");
+        assertTrue(p.categories(Portal.SERIES).isEmpty());
+        assertFalse(p.canList(Portal.SERIES));
+        assertTrue(p.listing(Portal.SERIES,"*","title",1).items.isEmpty());
+        assertEquals(5,server.getRequestCount());
+    }
+    @Test public void allLocallyHiddenGroupsCanBeRestoredInSettings()throws Exception{
+        p.configure(Collections.singleton(Portal.groupKey(Portal.LIVE,"5")),false);
+        send("{'js':[{'id':5,'title':'University'}]}");
+        assertTrue(p.connect().isEmpty());assertTrue(p.groups.isEmpty());
+        assertEquals("University",p.availableGroups(Portal.LIVE).get("5"));
+        assertFalse(p.canList(Portal.LIVE));assertEquals(0,p.nextPage);
+        assertTrue(p.listing(Portal.LIVE,"*","",1).items.isEmpty());
+        assertEquals(1,server.getRequestCount());
+    }
+    @Test public void zeroesDistinguishEmptyCategoriesFromPlaceholderCounts()throws Exception{
+        send("{'js':[{'id':1,'title':'Events','count':0},{'id':2,'title':'Team','count':'0'}]}");
+        send("{'js':[{'id':17,'name':'Live','tv_genre_id':1}]}");
+        assertEquals(1,p.connect().size());assertEquals(2,p.groups.size());
+        send("{'js':[{'id':1,'title':'Empty','count':0},{'id':2,'title':'Current','count':'9'},"
+            +"{'id':3,'title':'Unknown'}]}");
+        assertEquals(Arrays.asList("2","3"),new ArrayList<>(p.categories(Portal.MOVIE).keySet()));
+    }
+    @Test public void validVodOnlySubscriptionsReachCatalogDiscovery()throws Exception{
+        send("Authorization failed.");send("{'js':{'token':'sample'}}");send("{'js':{'status':0}}");
+        send("{'js':[]}");send("{'js':{'data':[],'total_items':0}}");send("{'js':[]}");
+        assertTrue(p.connect().isEmpty());assertEquals(0,p.nextPage);
+        send("{'js':[{'id':5,'title':'Originals'}]}");
+        send("{'js':[{'id':6,'name':'First','category_id':5}]}");
+        assertEquals("First",p.listing(Portal.MOVIE,"*","",1).items.get(0).name);
+    }
+    @Test public void emptyLiveResponseDoesNotHideRejectedProfile()throws Exception{
+        send("{'js':[]}");send("{'js':[]}");send("Authorization failed.");
+        send("{'js':{'token':'test'}}");send("{'js':{'status':1}}");
+        try{p.connect();fail("Rejected login");}
+        catch(Portal.Problem expected){assertTrue(expected.getMessage().contains("declined"));}
+    }
+    @Test public void filteredFirstPageDoesNotEndSynchronization()throws Exception{
+        p.configure(Collections.singleton(Portal.groupKey(Portal.LIVE,"5")),true);
+        send("Authorization failed.");send("{'js':{'token':'test'}}");send("{'js':{'status':0}}");
+        send("{'js':[{'id':5,'title':'Hidden'},{'id':7,'title':'Accessible'}]}");
+        send("{'js':{'total_items':7,'data':[{'id':1,'tv_genre_id':5}]}}");
+        assertTrue(p.connect().isEmpty());assertEquals(2,p.nextPage);
+        send("{'js':{'data':[{'id':1,'tv_genre_id':5},{'id':2,'tv_genre_id':7,'disabled':'1'},"
+            +"{'id':3,'tv_genre_id':5},{'id':4,'tv_genre_id':7,'age_limit':'18'},"
+            +"{'id':5,'tv_genre_id':7,'is_enabled':false},{'id':6,'tv_genre_id':7,'is_adult':1},"
+            +"{'id':7,'tv_genre_id':7,'name':'Allowed'}]}}");
+        List<Portal.Item> extra=p.bulkRemaining();
+        assertEquals(1,extra.size());assertEquals("Allowed",extra.get(0).name);
+        assertEquals(1,p.total);assertEquals(0,p.nextPage);
+    }
+    @Test public void searchAndSeasonsHonorCategoryRestrictions()throws Exception{
+        p.configure(Collections.singleton(Portal.groupKey(Portal.SERIES,"22")),true);
+        send("{'js':[]}");send("{'js':[{'id':1}]}");p.connect();
+        send("{'js':[{'id':22,'title':'Hidden'},{'id':23,'title':'Family'},{'id':24,'title':'18+'}]}");
+        send("{'js':{'total_items':5,'data':[{'id':1,'category_id':22},{'id':2,'category_id':23},"
+            +"{'id':3,'category_id':24},{'id':4,'category_id':23,'name':'18+ titles'},{'id':5}]}}");
+        Portal.Page batch=p.listing(Portal.SERIES,"*","title",1);
+        assertEquals(1,batch.items.size());assertEquals(-1,batch.total);assertFalse(batch.hasMore);
+        send("{'js':[{'id':15,'name':'Season 1'},{'id':16,'category_id':22}]}");
+        List<Portal.Item> seasons=p.seasons(batch.items.get(0));
+        assertEquals(1,seasons.size());assertEquals("23",seasons.get(0).categoryId);
+        Portal.Item episode=p.episode(seasons.get(0),new org.json.JSONObject().put("id","15").put("episode","1"));
+        assertEquals("Family",episode.group);assertEquals(Portal.SERIES,episode.type);
+        assertTrue(p.allowed(episode));
+    }
+    @Test public void newPortalSnapshotRevokesEarlierGroupsAndDirectLinks()throws Exception{
+        send("{'js':[{'id':22,'title':'Classic'}]}");
+        send("{'js':[{'id':1,'tv_genre_id':22,'cmd':'https://example.org/live','use_http_tmp_link':0}]}");
+        Portal.Item old=p.connect().get(0);
+        assertTrue(p.allowed(old));p.close();
+        p=new Portal(server.url("/c/").toString(),"00:00:00:00:00:01","");
+        send("{'js':[{'id':39,'title':'New group'}]}");
+        send("{'js':[{'id':1,'tv_genre_id':22},{'id':2,'tv_genre_id':39}]}");
+        assertEquals(1,p.connect().size());assertFalse(p.allowed(old));
+        try{p.resolve(old,"");fail("Removed catalog item must not stream");}
+        catch(Portal.Problem expected){assertEquals(4,server.getRequestCount());}
+    }
+    @Test public void guideProgressNormalizesSecondsAndMillis()throws Exception{
+        beginGroups();
+        Portal.Item channel=new Portal.Item(Portal.LIVE,new org.json.JSONObject().put("id",1),p.groups);
+        send("{'js':[{'name':'Current','start_timestamp':'1700000000','stop_timestamp':1700001800}]}");
+        p.guide(channel);assertEquals(1700000000000L,channel.startMs);assertEquals(1700001800000L,channel.endMs);
+        send("{'js':[{'name':'Current','start_timestamp':1700000000000,'duration':3600}]}");
+        p.guide(channel);assertEquals(1700000000000L,channel.startMs);assertEquals(1700003600000L,channel.endMs);
+        send("{'js':[]}");p.guide(channel);assertEquals(0,channel.startMs);assertEquals(0,channel.endMs);
+    }
 }

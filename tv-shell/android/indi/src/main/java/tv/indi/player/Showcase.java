@@ -8,8 +8,9 @@ import com.bumptech.glide.Glide;
 import java.util.*;
 import java.util.List;
 import static tv.indi.player.Portal.*;
+import static tv.indi.player.LibraryRows.Group;
 
-/** A content-first, scrollable home with the same focus order on remote and touch. */
+/** Home is a set of focusable shelves, populated only by the current subscription. */
 abstract class Showcase extends Playback {
     abstract void navigation(String tab);
     abstract void section(String tab);
@@ -18,150 +19,161 @@ abstract class Showcase extends Playback {
     abstract boolean starred(Item i);
     abstract void epg(Item i,Runnable done);
     abstract void openGroup(String kind,String id);
-
-    private static final int[] TINT={0xff164b55,0xff243d63,0xff423562,0xff592e43,0xff294c45,0xff54442c};
-    private HomePage showcasePage;
-    private Portal shelfOwner;
-    private long shelfTime;
-    private List<Item> moviesHome,seriesHome;
-    private String seriesCategory;
-
-    @Override void clear(Runnable b){
-        if(showcasePage!=null)showcasePage.dispose();
-        super.clear(b);showcasePage=null;
-    }
-
     abstract void allLive(boolean channels);
     abstract boolean indexedFavorite(Item item);
     abstract void playFromHome(Item item,Runnable parent);
-    private static final class Resume {
-        final Portal owner;
-        final Item feature;
-        final List<Item> lineup;
-        final String section,key;
-        Resume(Portal p,Item hero,List<Item> items,String rail,String id){
-            owner=p;feature=hero;lineup=new ArrayList<>(items);section=rail;key=id;
-        }
+    abstract boolean syncing();
+
+    LibraryRows library;
+    boolean startupPending;
+    private HomePage current;
+    private Bitmap topics;
+    boolean atHome(){return current!=null;}
+    boolean available(String tab){
+        if(library==null)return "settings".equals(tab)||"home".equals(tab);
+        if(LIVE.equals(tab)||"guide".equals(tab)||"mix".equals(tab))
+            return !channels.isEmpty()||syncing()||library.has(LIVE);
+        if(MOVIE.equals(tab)||SERIES.equals(tab))return library.loading||library.has(tab);
+        return true;
     }
-    private Resume returning;
-    void homeTab(View v){if(showcasePage!=null)showcasePage.tab=v;}
-    void homeHeader(View v){if(showcasePage!=null)showcasePage.header=v;}
-    void homeContent(){if(showcasePage!=null)showcasePage.watch.requestFocus();}
-    void showcase(){
-        clear(this::finish);layer.setBackgroundColor(INK);redraw=this::home;
-        HomePage h=new HomePage();
-        showcasePage=h;returning=null;
+    void loadLibrary(Runnable ready){
+        LibraryRows data=library;
+        int[] left={2};
+        for(String type:new String[]{MOVIE,SERIES})pool.execute(()->{
+            LibraryRows.Batch batch=data.fetch(type);
+            ui.post(()->{
+                if(data!=library||data.source.closed||isDestroyed())return;
+                data.add(type,batch);
+                if(--left[0]!=0)return;
+                data.loading=false;
+                refreshShowcase();ready.run();
+                List<History.Record> ids=History.read(pref.getString(scope+"continue","[]"));
+                Map<String,Item> known=new HashMap<>(data.validated);
+                if(!ids.isEmpty())pool.execute(()->{
+                    List<Item> verified=data.verifyHistory(ids,known);
+                    ui.post(()->{
+                        if(data!=library||data.source.closed||verified.isEmpty())return;
+                        for(Item i:verified)data.validated.put(i.key(),i);
+                        refreshShowcase();
+                    });
+                });
+            });
+        });
+    }
+    @Override void clear(Runnable b){
+        if(current!=null)current.dispose();
+        current=null;super.clear(b);
+    }
+    void homeTab(View v){if(current!=null)current.tab=v;}
+    void homeHeader(View v){}
+    void homeContent(){if(current!=null)current.focusTop();}
+    void showcase(){displayHome("",null);}
+    void displayHome(String filter,String key){
+        if(library==null)return;
+        clear(this::finish);layer.setBackgroundColor(INK);
+        HomePage h=new HomePage(filter,key);current=h;
+        redraw=()->displayHome(h.filter,h.focusKey());
         back=()->{
-            if(h.scroll.getScrollY()>d(4)||!h.actions.contains(getCurrentFocus())){
-                h.watch.requestFocusFromTouch();h.scroll.smoothScrollTo(0,0);
+            if(!h.filter.isEmpty()){displayHome("", "filter:"+h.filter);return;}
+            if(h.scroll.getScrollY()>d(3)||getCurrentFocus()!=h.first()){
+                h.first().requestFocusFromTouch();h.scroll.smoothScrollTo(0,0);
             }else finish();
         };
-        h.render();
-        navigation("home");
-        h.watch.requestFocusFromTouch();
-        h.restore();
+        h.render();navigation("home");h.restore();
     }
     void refreshShowcase(){
-        HomePage h=showcasePage;
-        if(h!=null&&h.mark==page&&h.source==portal)h.refresh();
+        HomePage h=current;
+        if(h!=null&&h.source==portal&&page==h.mark)displayHome(h.filter,h.focusKey());
     }
 
-    // Category illustrations are local. Channel names, guide, station logos
-    // and catalog posters always come from the active portal.
-    private static int backdrop(Item i){
-        String g=(i.name+" "+i.group).toUpperCase(Locale.ROOT);
-        if(g.contains("NEWS")||g.contains("CNBC")||g.contains("CNN")||g.contains("WEATHER"))return R.drawable.world;
-        if(g.contains("CRICKET")||g.contains("WILLOW")||g.contains("IPL "))return R.drawable.cricket;
-        if(g.contains("MOVIE")||g.contains("CINEMA")||g.contains("DRAMA")||g.contains("SERIES")||g.contains("FILM"))return R.drawable.stories;
-        if(g.contains("TRAVEL")||g.contains("NATURE")||g.contains("DISCOVERY"))return R.drawable.hills;
-        return R.drawable.cinema;
+    static int topic(Item i){
+        String name=i.name.toUpperCase(Locale.ROOT),g=name+" "+i.group.toUpperCase(Locale.ROOT);
+        int hash=i.id.hashCode()&0x7fffffff;
+        if(name.contains("WEATHER"))return 3;
+        if(name.contains("CP24")||name.contains("CANADA"))return 2;
+        if(g.contains("NEWS")||g.contains("CNN")||g.contains("CNBC"))return g.contains("HINDI")?0:g.contains("ENGLISH")?1:hash%2;
+        if(g.contains("CRICKET")||g.contains("WILLOW")||g.contains("IPL "))return 4;
+        if(g.contains("BASKET")||g.contains("NBA"))return 6;
+        if(g.contains("TENNIS"))return 7;
+        if(g.contains("FOOTBALL")||g.contains("SOCCER"))return 5;
+        if(Grouping.sports(g))return 4+hash%4;
+        if(g.contains("RELIG")||g.contains("DEVOT")||g.contains("SPIRIT"))return 11;
+        if(g.contains("MUSIC")||g.contains("MTV"))return 10;
+        if(g.contains("GUJAR")||g.contains("DANCE"))return 8;
+        if(g.contains("MOVIE")||g.contains("CINEMA")||g.contains("DRAMA"))return 9;
+        return -1;
     }
-    private static boolean featuredGroup(String name){
-        String g=name.toUpperCase(Locale.ROOT);
-        return !(g.contains("ADULT")||g.contains("XXX")||g.contains("18+"));
+    final class Art extends View{
+        final int index;
+        final Paint paint=new Paint(Paint.FILTER_BITMAP_FLAG);
+        final Rect src=new Rect(),dst=new Rect();
+        Art(int n){
+            super(Showcase.this);index=n;
+            if(topics==null)topics=BitmapFactory.decodeResource(getResources(),R.drawable.topics);
+        }
+        @Override protected void onDraw(Canvas canvas){
+            if(topics==null||getWidth()==0)return;
+            int w=topics.getWidth()/4,h=topics.getHeight()/3;
+            int l=index%4*w+3,t=index/4*h+3;
+            int visible=Math.min(h-6,(w-6)*getHeight()/getWidth());
+            t+=(h-6-visible)/6;
+            src.set(l,t,l+w-6,t+visible);dst.set(0,0,getWidth(),getHeight());
+            canvas.drawBitmap(topics,src,dst,paint);
+        }
     }
-
+    private static final int[] TINT={0xff187b81,0xff3258a5,0xff613893,0xff943858,0xff1c7061,0xff945e20};
     private final class HomePage {
         final int mark=page;
         final Portal source=portal;
+        final HomePrefs options=new HomePrefs(pref,scope);
+        final Set<String> pins=options.pinned(),preferred=options.preferred();
+        final List<Group> groups=library.all(pins);
+        final List<String> enabled=options.rows();
         final ScrollView scroll=new ScrollView(Showcase.this);
         final LinearLayout column=new LinearLayout(Showcase.this);
-        final FrameLayout stage=new FrameLayout(Showcase.this);
         final ArrayList<ArrayList<View>> rows=new ArrayList<>();
-        final ArrayList<View> actions=new ArrayList<>();
-        final List<Item> lineup=new ArrayList<>();
+        final Map<String,View> targets=new LinkedHashMap<>();
         final Set<String> requested=new HashSet<>();
-        final int height=298+Math.min(80,Math.max(0,vh()-540)/4);
-        final int inset=38,gutter=10;
-        TextView watch,title,eyebrow,description;
-        ImageView scenic;
-        View tab,header;
-        Item feature,displayed;
-        Rail live;
-        boolean cardsVisited;
-        Resume resume=returning!=null&&returning.owner==source?returning:null;
-        View pendingFocus;
-        int background;
-
-        final Runnable guideTick=new Runnable(){
-            public void run(){
-                if(page!=mark||source.closed)return;
-                if(displayed!=null&&!displayed.guideFresh()){
-                    Item shown=displayed;
-                    epg(shown,()->{if(shown==displayed)description.setText(program(shown));});
-                }
-                ui.postDelayed(this,60000);
-            }
-        };
-        void releaseArt(View v){
-            if(v instanceof ImageView&&v!=scenic)Glide.with(Showcase.this).clear((ImageView)v);
-            else if(v instanceof ViewGroup){
-                ViewGroup group=(ViewGroup)v;
-                for(int i=0;i<group.getChildCount();i++)releaseArt(group.getChildAt(i));
-            }
+        final List<Item> visibleLive=new ArrayList<>(),movies=new ArrayList<>(),series=new ArrayList<>();
+        final Map<String,String> families=new HashMap<>();
+        final int density=options.density(),inset=28,gutter=9;
+        final LinkedHashSet<String> filters=new LinkedHashSet<>();
+        String filter,restore;
+        View tab,initial;
+        int contentRows;
+        boolean waiting;
+        HomePage(String family,String key){
+            for(Group group:groups){filters.add(group.family);families.put(group.key,group.family);}
+            filter=filters.contains(family)?family:"";restore=key;
         }
-        void dispose(){
-            ui.removeCallbacks(guideTick);
-            scenic.animate().cancel();scenic.setImageDrawable(null);
-            releaseArt(column);
+        String focusKey(){
+            View active=getCurrentFocus();
+            for(Map.Entry<String,View> e:targets.entrySet())if(e.getValue()==active)return e.getKey();
+            if(active instanceof TextView)return "nav:"+((TextView)active).getText();
+            return restore;
         }
-        void render(){
-            scroll.setVerticalScrollBarEnabled(false);
-            scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
-            scroll.setFillViewport(true);scroll.setFocusable(false);
-            scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-            column.setOrientation(LinearLayout.VERTICAL);
-            column.setPadding(0,0,0,d(34));column.setClipChildren(false);
-            scroll.addView(column,MATCH,WRAP);
-            box(layer,scroll,0,0,MATCH,MATCH);
-            scroll.setOnScrollChangeListener((v,x,y,oldX,oldY)->{
-                if(header==null)return;
-                if(y>d(20)&&oldY<=d(20))header.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{INK,INK,INK,0xf70b0b0e,0}));
-                if(y<=d(20)&&oldY>d(20))header.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,new int[]{0xe0000000,0x80000000,0}));
-            });
-            LinearLayout.LayoutParams banner=new LinearLayout.LayoutParams(MATCH,d(height+50));
-            banner.bottomMargin=-d(50);column.addView(stage,banner);
-            rows.add(actions);hero();
-            live=new Rail("Live now",96);
-            refresh();quickGroups();
-            if(shelfOwner==source&&moviesHome!=null&&android.os.SystemClock.elapsedRealtime()-shelfTime<180000)loadPosters();
-            else ui.postDelayed(()->{if(mark==page)loadPosters();},180);
-            ui.postDelayed(guideTick,60000);
-        }
-        Runnable returnHere(String rail,Item item){
-            Resume saved=new Resume(source,feature,lineup,rail,item.key());
-            return ()->{returning=saved;home();};
-        }
-        void bookmark(String rail,Item i,View tile){
-            if(resume!=null&&resume.section.equals(rail)&&resume.key.equals(i.key()))pendingFocus=tile;
-        }
+        View first(){return initial==null?tab:initial;}
+        void focusTop(){if(!rows.isEmpty()&&!rows.get(0).isEmpty())rows.get(0).get(0).requestFocus();else first().requestFocus();}
         void restore(){
-            if(pendingFocus==null)return;
-            View target=pendingFocus;pendingFocus=null;resume=null;
-            scroll.post(()->{
-                if(mark==page&&watch.isFocused()&&!cardsVisited)target.requestFocusFromTouch();
-            });
+            View target=restore==null?null:targets.get(restore);
+            if(restore!=null&&restore.startsWith("nav:")){
+                for(int i=0;i<layer.getChildCount();i++){
+                    View v=layer.getChildAt(i);
+                    if(v instanceof TextView&&("nav:"+((TextView)v).getText()).equals(restore))target=v;
+                }
+            }
+            View v=target!=null?target:first();
+            v.requestFocusFromTouch();
+            scroll.post(()->{if(mark==page&&v.isFocused())ensure(v);});
         }
+        void releaseArt(View v){
+            if(v instanceof ImageView&&!isDestroyed())Glide.with(Showcase.this).clear((ImageView)v);
+            else if(v instanceof ViewGroup){
+                ViewGroup g=(ViewGroup)v;
+                for(int i=0;i<g.getChildCount();i++)releaseArt(g.getChildAt(i));
+            }
+        }
+        void dispose(){releaseArt(column);}
         void put(FrameLayout host,View child,int x,int y,int w,int h){
             FrameLayout.LayoutParams l=new FrameLayout.LayoutParams(w<0?w:dx(w),h<0?h:d(h));
             l.leftMargin=dx(x);l.topMargin=d(y);host.addView(child,l);
@@ -169,282 +181,235 @@ abstract class Showcase extends Playback {
         TextView write(FrameLayout host,String value,int x,int y,int w,int h,int size,int color,boolean bold){
             TextView t=label(value,size,color,bold);put(host,t,x,y,w,h);return t;
         }
-        void shade(FrameLayout host,GradientDrawable.Orientation dir,int... stops){
-            View v=new View(Showcase.this);v.setBackground(new GradientDrawable(dir,stops));
-            host.addView(v,MATCH,MATCH);
+        boolean matches(Item i){
+            if(adult(i))return false;
+            if(filter.isEmpty())return true;
+            return filter.equals(families.get(groupKey(i.type,i.categoryId)));
         }
-        GradientDrawable cover(int tint){
-            GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{tint,0xff1b1b22});
-            g.setCornerRadius(d(7));g.setStroke(Math.max(1,d(1)),0x16ffffff);return g;
-        }
-        void hero(){
-            scenic=new ImageView(Showcase.this);
-            scenic.setScaleType(ImageView.ScaleType.MATRIX);stage.addView(scenic,MATCH,MATCH);
-            shade(stage,GradientDrawable.Orientation.LEFT_RIGHT,0xed08080a,0xc108080a,0x5408080a,0x0308080a,0x0008080a);
-            shade(stage,GradientDrawable.Orientation.TOP_BOTTOM,0x18000000,0,0,0,0x210b0b0e,0xac0b0b0e,INK);
-            int y=89+(height-298)/2;
-            TextView liveBadge=write(stage,"LIVE",inset,y,43,19,11,Color.WHITE,true);
-            liveBadge.setLetterSpacing(.08f);liveBadge.setGravity(Gravity.CENTER);
-            liveBadge.setBackground(shape(0xffcf233b,4,0));
-            eyebrow=write(stage,"",inset+55,y-2,475,23,13,0xfff0f0f4,true);
-            eyebrow.setLetterSpacing(.095f);
-            title=write(stage,"",inset-2,y+24,521,74,52,Color.WHITE,true);
-            title.setLetterSpacing(-.034f);title.setTypeface(Typeface.create("sans-serif-black",Typeface.NORMAL));
-            description=write(stage,"",inset,y+100,514,28,17,0xffe6e6ea,false);
-            watch=action("Watch live",inset,y+144,147,0,()->{if(feature!=null)play(feature,"");else section(LIVE);});
-            action("Sports Mix",inset+158,y+144,145,1,()->section("mix"));
-            action("Guide",inset+314,y+144,104,2,()->section("guide"));
-        }
-        void feature(Item item){
-            if(item==null)return;
-            displayed=item;int res=backdrop(item);
-            if(background!=res){
-                scenic.setImageResource(res);
-                float w=scenic.getDrawable().getIntrinsicWidth(),h=scenic.getDrawable().getIntrinsicHeight();
-                float ratio=Math.max(dx(910)/w,d(height+50)/h);
-                Matrix m=new Matrix();m.setScale(ratio,ratio);
-                m.postTranslate(dx(960)-w*ratio,(d(height+50)-h*ratio)*(res==R.drawable.cricket?.26f:.17f));
-                scenic.setImageMatrix(m);
-                if(background!=0){scenic.setAlpha(.52f);scenic.animate().alpha(1f).setDuration(205).start();}
-                background=res;
-            }
-            eyebrow.setText(item.group.toUpperCase(Locale.ROOT));
-            title.setText(item.name);
-            int size=52;
-            for(;size>33;size-=2){
-                title.setTextSize(0,d(size));
-                if(title.getPaint().measureText(item.name)<dx(512))break;
-            }
-            boolean wrap=size<34;
-            title.setSingleLine(!wrap);
-            if(wrap){title.setMaxLines(2);title.setTextSize(0,d(29));}
-            description.setText(program(item));
-            if(!item.guideFresh()&&requested.add(item.key()))epg(item,()->{
-                requested.remove(item.key());if(item==displayed)description.setText(program(item));
-            });
-        }
-        String program(Item item){
-            String channel=item.num.isEmpty()?"":"Channel "+item.num;
-            if(item.now.isEmpty())return channel;
-            return channel.isEmpty()?item.now:channel+"    •    "+item.now;
-        }
-        TextView action(String name,int x,int y,int w,int glyph,Runnable run){
-            TextView t=write(stage,name,x,y,w,43,16,TEXT,true);
-            t.setGravity(Gravity.CENTER);t.setPadding(d(23),0,0,0);
-            View icon=new View(Showcase.this){
-                final Paint pen=new Paint(Paint.ANTI_ALIAS_FLAG);
-                final Path triangle=new Path();
-                @Override protected void onDraw(Canvas c){
-                    c.scale(getWidth()/20f,getHeight()/20f);
-                    pen.setColor(t.getCurrentTextColor());
-                    if(glyph==0){
-                        triangle.rewind();triangle.moveTo(4,1);triangle.lineTo(18,10);triangle.lineTo(4,19);triangle.close();c.drawPath(triangle,pen);
-                    }else if(glyph==1){
-                        for(int i=0;i<4;i++){int a=1+10*(i%2),b=1+10*(i/2);c.drawRoundRect(a,b,a+8,b+8,1.4f,1.4f,pen);}
-                    }else for(int i=0;i<3;i++){c.drawCircle(2,4+6*i,1.4f,pen);c.drawRoundRect(6,3+6*i,19,5+6*i,1,1,pen);}
-                }
-            };
-            put(stage,icon,x+(glyph==2?14:18),y+12,19,19);
-            actions.add(t);target(t,0,actions.size()-1,run);
-            View.OnFocusChangeListener state=(v,focused)->{
-                t.setBackground(shape(focused?Color.WHITE:glyph==0?0xffd0d0d4:0xbf39393f,6,0));
-                t.setTextColor(focused||glyph==0?INK:Color.WHITE);icon.invalidate();
-                if(focused){scroll.smoothScrollTo(0,0);if(displayed!=feature)feature(feature);}
-                if(focused)t.setBackground(shape(Color.WHITE,6,MINT));
-                animateTile(t,focused);
-            };
-            t.setOnFocusChangeListener(state);state.onFocusChange(t,false);
-            return t;
-        }
-        void refresh(){
-            if(channels.isEmpty()||cardsVisited)return;
-            if(resume!=null){
-                feature=resume.feature;lineup.clear();lineup.addAll(resume.lineup);
-            }else{
-                if(feature==null){
-                    feature=last();
-                    if(feature!=null&&!featuredGroup(feature.group))feature=null;
-                    if(feature==null)for(Item i:channels)if(indexedFavorite(i)&&featuredGroup(i.group)){feature=i;break;}
-                    if(feature==null)for(Item i:channels)if(backdrop(i)==R.drawable.cricket&&featuredGroup(i.group)){feature=i;break;}
-                    if(feature==null)for(Item i:channels)if(featuredGroup(i.group)){feature=i;break;}
-                    if(feature==null){
-                        title.setText("Live TV");description.setText("Browse your channel groups");
-                        live.clearCards();live.end("All channels",()->allLive(true));return;
-                    }
-                }
-                LinkedHashMap<String,Item> picks=new LinkedHashMap<>();
-                HashSet<String> groups=new HashSet<>();
-                for(Item i:channels){
-                    if(picks.size()>=5)break;
-                    if(!i.equals(feature)&&indexedFavorite(i)&&featuredGroup(i.group))picks.put(i.key(),i);
-                }
-                for(Item i:channels){
-                    if(picks.size()>=14)break;
-                    if(i.equals(feature)||!featuredGroup(i.group)||!groups.add(i.categoryId))continue;
-                    picks.put(i.key(),i);
-                }
-                for(Item i:channels){
-                    if(picks.size()>=14)break;
-                    if(!i.equals(feature)&&featuredGroup(i.group))picks.put(i.key(),i);
-                }
-                if(picks.isEmpty())picks.put(feature.key(),feature);
-                lineup.clear();lineup.addAll(picks.values());
-            }
-            feature(feature);
-            live.clearCards();
-            for(Item i:lineup)liveChannel(i);
-            live.end("All channels",()->allLive(true));
-        }
-        void liveChannel(Item i){
-            int index=live.tiles.size();
-            int w=169;
-            FrameLayout card=live.tile(w,TINT[index%TINT.length],()->playFromHome(i,returnHere("live",i)));
-            bookmark("live",i,card);
-            card.setContentDescription(i.name+"   "+i.group);
-            ImageView art=new ImageView(Showcase.this);art.setScaleType(ImageView.ScaleType.CENTER_CROP);
-            put(card,art,0,0,w,96);
-            int backdrop=backdrop(i);
-            if(backdrop==R.drawable.cinema){
-                int[] generic={R.drawable.stories,R.drawable.cinema,R.drawable.hills};
-                backdrop=generic[(index+2)%generic.length];
-            }
-            Glide.with(Showcase.this).load(backdrop).centerCrop().into(art);
-            shade(card,GradientDrawable.Orientation.TOP_BOTTOM,0x44000000,0x0d000000,0x8d000000,0xee060609);
-            if(!i.art.isEmpty()){
-                ImageView icon=new ImageView(Showcase.this);icon.setScaleType(ImageView.ScaleType.FIT_START);
-                put(card,icon,11,9,62,30);
-                Glide.with(Showcase.this).load(i.art).fitCenter().into(icon);
-            }
-            TextView id=write(card,(starred(i)?"★  ":"")+i.num,82,7,76,19,12,Color.WHITE,true);
-            id.setShadowLayer(d(4),0,d(1),Color.BLACK);id.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
-            TextView name=write(card,i.name,10,47,w-19,24,16,Color.WHITE,true);
-            name.setShadowLayer(d(3),0,d(1),Color.BLACK);
-            TextView subtitle=write(card,i.now.isEmpty()?i.group:i.now,10,69,w-19,20,13,0xffdddddf,false);
-            Runnable update=()->{
-                if(page!=mark||card.getParent()==null||i.guideFresh()||!requested.add(i.key()))return;
-                epg(i,()->{
-                    requested.remove(i.key());
-                    if(!i.now.isEmpty())subtitle.setText(i.now);
-                    if(displayed==i)description.setText(program(i));
-                });
-            };
-            if(index<5)ui.postDelayed(update,index*210L+100);
-            card.setTag((Runnable)()->{if(!i.now.isEmpty())subtitle.setText(i.now);update.run();feature(i);});
-        }
-        void quickGroups(){
-            if(source.groups.isEmpty())return;
-            LinkedHashMap<String,String> picks=new LinkedHashMap<>();
-            if(feature!=null&&starred(feature)&&source.groups.containsKey(feature.categoryId))
-                picks.put(feature.categoryId,feature.group);
-            for(String word:new String[]{"HINDI","GUJARATI","ENGLISH NEWS","CRICKET","PUNJABI","TAMIL","SPORTS","TELUGU","MALAYALAM","MARATHI"}){
-                String found=null;
-                for(Map.Entry<String,String> e:source.groups.entrySet()){
-                    String val=e.getValue().toUpperCase(Locale.ROOT);
-                    if(!featuredGroup(val))continue;
-                    if(val.contains(word)&&found==null)found=e.getKey();
-                    if(val.equals(word)){found=e.getKey();break;}
-                }
-                if(found!=null)picks.put(found,source.groups.get(found));
-            }
-            for(Map.Entry<String,String> e:source.groups.entrySet()){
-                if(picks.size()>=14)break;
-                if(featuredGroup(e.getValue()))picks.put(e.getKey(),e.getValue());
-            }
-            Rail groups=new Rail("Channel groups",43);
-            groups.end("All groups",()->allLive(false));
-            for(Map.Entry<String,String> e:picks.entrySet()){
-                String key=e.getKey(),name=e.getValue();
-                int n=groups.tiles.size();
-                int w=Math.max(129,Math.min(245,53+name.length()*9));
-                FrameLayout tile=groups.tile(w,0xff29292f,()->openGroup(LIVE,key));
-                TextView group=write(tile,name,14,0,w-38,43,13,TEXT,true);
-                group.setLetterSpacing(.015f);
-                write(tile,"›",w-22,0,17,43,21,MINT,false);
-            }
-        }
+        void render(){
+            scroll.setVerticalScrollBarEnabled(false);scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
+            scroll.setFocusable(false);scroll.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
+            column.setOrientation(LinearLayout.VERTICAL);column.setPadding(0,0,0,d(18));
+            scroll.addView(column,MATCH,WRAP);box(layer,scroll,0,45,MATCH,vh()-45);
+            if(!filters.isEmpty()){
+                Rail bar=new Rail("",26);
+                bar.chip("All","");
+                for(String name:Grouping.promote(filters,preferred))bar.chip(name,name);
 
-        void loadPosters(){
-            long now=android.os.SystemClock.elapsedRealtime();
-            if(shelfOwner==source&&now-shelfTime<180000&&moviesHome!=null){
-                posterRails(moviesHome,seriesHome,seriesCategory);return;
             }
-            pool.execute(()->{
-                Map<String,String> categories=Collections.emptyMap();
-                try{categories=source.categories(MOVIE);}catch(Exception ignored){}
-                String seriesId=null;
-                for(Map.Entry<String,String> e:categories.entrySet()){
-                    String name=e.getValue().toUpperCase(Locale.ROOT);
-                    if(name.contains("WEB SERIES")||name.contains("TV SHOWS")||name.contains("SERIES")){
-                        seriesId=e.getKey();
-                        if(name.contains("WEB SERIES"))break;
-                    }
+            for(Item i:channels)if(matches(i))visibleLive.add(i);
+            for(Item i:library.items(MOVIE))if(matches(i)){
+                if(MainActivity.isShow(i))series.add(i);else movies.add(i);
+            }
+            for(Item i:library.items(SERIES))if(matches(i))series.add(i);
+            if(!library.loading&&enabled.contains("movies"))addScoped(MOVIE,movies,false);
+            if(!library.loading&&enabled.contains("series")){
+                addScoped(SERIES,series,false);
+                if(series.isEmpty())addScoped(MOVIE,series,true);
+            }
+            if(!filter.isEmpty()&&visibleLive.isEmpty()&&syncing())addScoped(LIVE,visibleLive,false);
+            shelves();
+            if(contentRows==0){
+                boolean busy=library.loading||syncing()||waiting;
+                TextView msg=label(busy?"Loading your library…":!filter.isEmpty()?"No titles in this group":
+                     library.error?"Couldn’t load the catalog":"No titles to show",23,TEXT,true);
+                msg.setGravity(Gravity.CENTER);column.addView(msg,MATCH,d(112));
+                Rail help=new Rail("",44);
+                help.end("Settings",()->section("settings"));
+                if(!filter.isEmpty())help.end("Show all",()->displayHome("",null));
+            }
+        }
+        void addScoped(String kind,List<Item> list,boolean shows){
+            if(!list.isEmpty())return;
+            if(filter.isEmpty()&&!shows)return;
+            int attempts=0;
+            for(Group g:groups){
+                if(!kind.equals(g.type)||!filter.isEmpty()&&!filter.equals(g.family))continue;
+                if(MOVIE.equals(kind)&&Grouping.shows(g.title)!=shows)continue;
+                if(++attempts>3)return;
+                List<Item> cached=library.first.get(g.key);
+                if(cached!=null){
+                    for(Item item:cached)if(matches(item))list.add(item);
+                    if(!list.isEmpty())return;
+                    continue;
                 }
-                if(source.closed)return;
-                List<Item> movies=new ArrayList<>(),series=new ArrayList<>();
-                try{movies.addAll(source.listing(MOVIE,"*","",1).items);}catch(Exception ignored){}
-                if(source.closed)return;
-                if(seriesId!=null){
-                    try{series.addAll(source.listing(MOVIE,seriesId,"",1).items);}catch(Exception ignored){}
-                }else{
-                    try{series.addAll(source.listing(SERIES,"*","",1).items);}catch(Exception ignored){}
-                }
-                final String chosen=seriesId;
-                later(mark,()->{
-                    if(portal!=source||source.closed)return;
-                    if(!movies.isEmpty()){
-                        shelfOwner=source;shelfTime=android.os.SystemClock.elapsedRealtime();
-                        moviesHome=movies;seriesHome=series;seriesCategory=chosen;
+                waiting=true;
+                LibraryRows owner=library;
+                pool.execute(()->{
+                    try{
+                        List<Item> items=source.listing(kind,g.id,"",1).items;
+                        ui.post(()->{
+                            if(owner!=library||source.closed)return;
+                            owner.first.put(g.key,items);
+                            if(page==mark)refreshShowcase();
+                        });
+                    }catch(Exception ignored){
+                        ui.post(()->{
+                            if(owner!=library||source.closed)return;
+                            owner.first.put(g.key,Collections.emptyList());owner.error=true;
+                            if(page==mark)refreshShowcase();
+                        });
                     }
-                    posterRails(movies,series,chosen);restore();
                 });
-            });
+                return;
+            }
         }
-        void posterRails(List<Item> movies,List<Item> series,String category){
-            if(!movies.isEmpty())posters("Movies",movies,()->section(MOVIE));
-            if(!series.isEmpty())posters(category==null?"Series":"Series   /   "+series.get(0).group,series,
-                ()->{if(category==null)section(SERIES);else openGroup(MOVIE,category);});
+        void shelves(){
+            List<Item> recent=recentChannels(),favs=new ArrayList<>(),sports=new ArrayList<>(),frequent=new ArrayList<>();
+            Map<String,Integer> scores=new LinkedHashMap<>();
+            for(Item i:recent)if(matches(i)){
+                String f=families.get(groupKey(LIVE,i.categoryId));
+                if(f!=null)scores.put(f,scores.containsKey(f)?scores.get(f)+1:1);
+            }
+            String best=null;int highest=1;
+            for(Map.Entry<String,Integer> e:scores.entrySet())if(e.getValue()>highest){highest=e.getValue();best=e.getKey();}
+            Set<String> sportsGroups=new HashSet<>();
+            for(Group g:groups)if(Grouping.sports(g.title))sportsGroups.add(g.key);
+            for(Item i:visibleLive){
+                if(indexedFavorite(i))favs.add(i);
+                String key=groupKey(LIVE,i.categoryId);
+                if(sportsGroups.contains(key))sports.add(i);
+                if(best!=null&&best.equals(families.get(key)))frequent.add(i);
+            }
+            List<Item> keep=new ArrayList<>();
+            for(History.Record r:History.read(pref.getString(scope+"continue","[]"))){
+                Item i=library.validated.get(r.key());
+                if(i!=null&&r.matches(i)&&source.allowed(i)&&matches(i))keep.add(i);
+            }
+            if(enabled.contains("groups")&&(!pins.isEmpty()||!filter.isEmpty()))groupRow(true);
+            for(String row:enabled)switch(row){
+                case "continue": cards(row,"Continue watching",keep,0,null);break;
+                case "recent": cards(row,"Recently watched",recent,0,null);break;
+                case "favorites": cards(row,"Favorites",favs,1,()->openGroup(LIVE,"@favorites"));break;
+                case "live": cards(row,"Live now",diverse(),1,()->allLive(true));break;
+                case "movies": cards(row,filter.isEmpty()?"Movies":filter+"  ·  Movies",movies,2,()->section(MOVIE));break;
+                case "series": cards(row,filter.isEmpty()?"Series":filter+"  ·  Series",series,2,()->section(SERIES));break;
+                case "sports": if(sports.size()!=visibleLive.size())cards(row,"Live sports",sports,1,()->section("mix"));break;
+                case "frequent": if(!frequent.isEmpty()&&filter.isEmpty())cards(row,"More in "+best,frequent,1,null);break;
+                case "groups": if(filter.isEmpty())groupRow(false);break;
+            }
         }
-        void posters(String heading,List<Item> data,Runnable more){
-            Rail rail=new Rail(heading,197);
+        List<Item> diverse(){
+            List<Item> data=new ArrayList<>();
+            Set<String> seen=new HashSet<>();
+            for(int pass=0;pass<2;pass++){
+                for(Item i:visibleLive){
+                    String key=groupKey(LIVE,i.categoryId);
+                    if(pass==0&&!pins.contains(key)&&!preferred.contains(families.get(key)))continue;
+                    if(seen.add(key))data.add(i);
+                    if(data.size()==14)return data;
+                }
+            }
+            for(Item i:visibleLive){if(!data.contains(i))data.add(i);if(data.size()==14)break;}
+            return data;
+        }
+        void groupRow(boolean top){
+            Rail rail=null;
+            for(Group g:groups){
+                if(filter.isEmpty()?pins.contains(g.key)!=top:!filter.equals(g.family))continue;
+                if(rail==null)rail=new Rail(!top?"More groups":filter.isEmpty()?"Pinned groups":filter+" groups",45);
+                int w=Math.min(245,Math.max(135,25+g.title.length()*8));
+                FrameLayout card=rail.tile(w,0xff25262f,"group:"+g.key,()->openGroup(g.type,g.id));
+                write(card,g.title,10,4,w-20,20,13,TEXT,true);
+                write(card,LIVE.equals(g.type)?"Live TV":MOVIE.equals(g.type)?"Movies":"Series",10,24,w-20,16,11,MINT,false);
+                if(rail.tiles.size()>=20&&filter.isEmpty()&&!top)break;
+            }
+        }
+        final Set<String> shown=new HashSet<>();
+        void cards(String id,String heading,List<Item> data,int style,Runnable more){
+            boolean posters=style==2,wide=style==0;
+            int n=posters?8-2*density:wide?4-density:5-density;
+            int w=(960-inset*2+gutter)/n-gutter;
+            int h=posters?Math.round(w*1.37f):Math.round(w*.54f);
+            Rail rail=null;
+            Set<Integer> usedArt=new HashSet<>();
             for(Item i:data){
-                if(rail.tiles.size()>=12)break;
-                if(!featuredGroup(i.group))continue;
-                final int index=rail.tiles.size();
-                FrameLayout tile=rail.tile(119,TINT[index%TINT.length],()->details(i,returnHere(heading,i)));
-                bookmark(heading,i,tile);
-                tile.setContentDescription(i.name);
-                TextView placeholder=write(tile,i.name,9,18,101,117,15,TEXT,true);
-                placeholder.setSingleLine(false);placeholder.setMaxLines(5);placeholder.setGravity(Gravity.CENTER);
+                if(!matches(i)||shown.contains(i.key())&&!id.equals("favorites"))continue;
+                if(rail==null)rail=new Rail(heading,h);
+                shown.add(i.key());
+                String key=id+":"+i.key();
+                Runnable parent=()->displayHome(filter,key);
+                FrameLayout card=rail.tile(w,TINT[(i.id.hashCode()&0x7fffffff)%TINT.length],key,()->{
+                    if(i.live())playFromHome(i,parent);
+                    else if(wide&&!MainActivity.isShow(i))playFromHome(i,parent);
+                    else details(i,parent);
+                });
+                card.setContentDescription(i.name+"   "+i.group);
+                if(i.live()){
+                    int index=topic(i);
+                    if(index>=0&&usedArt.add(index))put(card,new Art(index),0,0,MATCH,MATCH);
+                    else{
+                        TextView monogram=write(card,Browse.initials(i.name),11,3,w-22,h-22,Math.min(43,h/2),0x35ffffff,true);
+                        monogram.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+                    }
+                }
                 if(!i.art.isEmpty()){
                     ImageView image=new ImageView(Showcase.this);
-                    image.setScaleType(ImageView.ScaleType.CENTER_CROP);
-                    put(tile,image,0,0,119,161);
-                    Glide.with(Showcase.this).load(i.art).centerCrop().into(image);
+                    boolean logo=i.live()&&Portal.first(i.data,"cover","screenshot_uri","poster_url").isEmpty();
+                    if(logo){
+                        put(card,image,9,7,48,28);
+                        Glide.with(Showcase.this).load(i.art).fitCenter().into(image);
+                    }else{
+                        put(card,image,0,0,MATCH,MATCH);
+                        Glide.with(Showcase.this).load(i.art).centerCrop().into(image);
+                    }
+                }else if(posters){
+                    TextView title=write(card,i.name,8,4,w-16,h-28,14,TEXT,true);
+                    title.setSingleLine(false);title.setMaxLines(4);title.setGravity(Gravity.CENTER);
                 }
-                write(tile,i.name,8,161,103,36,13,TEXT,true);
+                View shade=new View(Showcase.this);
+                shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                    posters?new int[]{0,0,0,0,0x60000000,0xf208080b}:new int[]{0x14000000,0x09000000,0x75000000,0xf009090d}));
+                put(card,shade,0,0,MATCH,MATCH);
+                if(i.live()){
+                    TextView number=write(card,(starred(i)?"★  ":"")+i.num,w-75,6,66,17,12,Color.WHITE,true);
+                    number.setShadowLayer(d(4),0,0,Color.BLACK);number.setGravity(Gravity.END);
+                    View dot=new View(Showcase.this);dot.setBackground(shape(0xffff3c51,4,0));put(card,dot,9,h-34,7,7);
+                    TextView name=write(card,i.name,21,h-41,w-28,21,wide?17:15,Color.WHITE,true);
+                    name.setShadowLayer(d(3),0,0,Color.BLACK);
+                    TextView sub=write(card,i.now.isEmpty()?i.group:i.now,9,h-21,w-17,17,12,0xffdedee2,false);
+                    Runnable update=()->{
+                        if(page!=mark)return;
+                        if(!i.now.isEmpty())sub.setText(i.now);
+                        if(!i.guideFresh()&&requested.add(i.key()))epg(i,()->{
+                            requested.remove(i.key());if(!i.now.isEmpty())sub.setText(i.now);
+                        });
+                    };
+                    card.setTag(update);
+                    if(contentRows<=2&&rail.tiles.size()<=n)ui.postDelayed(update,rail.tiles.size()*165L);
+                }else{
+                    int size=posters?12:17;
+                    TextView name=write(card,i.name,8,h-(posters?24:39),w-16,posters?22:25,size,Color.WHITE,true);
+                    name.setShadowLayer(d(4),0,0,Color.BLACK);
+                    if(wide){
+                        View track=new View(Showcase.this);track.setBackground(shape(0x77ffffff,2,0));
+                        put(card,track,9,h-10,w-18,3);
+                        View progress=new View(Showcase.this);progress.setBackground(shape(MINT,2,0));
+                        put(card,progress,9,h-10,(int)((w-18)*pref.getLong(scope+"progress."+i.key(),0)/1000),3);
+                    }
+                }
+                if(rail.tiles.size()>=14)break;
             }
-            rail.end("View all",more);
+            if(rail!=null&&more!=null)rail.end(id.equals("sports")?"Sports Mix":"View all",more);
         }
-
-        void animateTile(View v,boolean focused){
-            float scale=focused?1.035f:1;
-            v.animate().scaleX(scale).scaleY(scale).setDuration(130).start();
+        void ensure(View v){
+            if(v.getParent()==null||!(v.getParent().getParent() instanceof HorizontalScrollView))return;
+            HorizontalScrollView carousel=(HorizontalScrollView)v.getParent().getParent();
+            int left=v.getLeft()-dx(inset),right=v.getRight()+dx(inset);
+            if(left<carousel.getScrollX())carousel.smoothScrollTo(Math.max(0,left),0);
+            else if(right>carousel.getScrollX()+carousel.getWidth())carousel.smoothScrollTo(right-carousel.getWidth(),0);
+            int top=carousel.getTop()-d(27),bottom=carousel.getBottom()+d(3);
+            if(top<scroll.getScrollY())scroll.smoothScrollTo(0,Math.max(0,top));
+            else if(bottom>scroll.getScrollY()+scroll.getHeight())scroll.smoothScrollTo(0,bottom-scroll.getHeight());
         }
         void target(View v,int row,int col,Runnable run){
-            v.setFocusable(true);v.setClickable(true);
-            v.setOnClickListener(view->run.run());
+            v.setFocusable(true);v.setClickable(true);v.setOnClickListener(view->run.run());
             v.setOnKeyListener((view,key,event)->{
                 if(key<19||key>22)return false;
-                if(key==19&&row==0&&tab!=null){
-                    if(event.getAction()==KeyEvent.ACTION_DOWN)tab.requestFocus();
-                    return true;
-                }
                 if(event.getAction()!=KeyEvent.ACTION_DOWN)return true;
-                int next=row,pos=col;
-                if(key==19)next--;
-                if(key==20)next++;
-                if(key==21)pos--;
-                if(key==22)pos++;
+                if(key==19&&row==0){tab.requestFocus();return true;}
+                int next=row+(key==19?-1:key==20?1:0);
+                int pos=col+(key==21?-1:key==22?1:0);
                 if(next<0||next>=rows.size()||pos<0)return true;
                 ArrayList<View> r=rows.get(next);
                 if(r.isEmpty())return true;
@@ -464,55 +429,60 @@ abstract class Showcase extends Playback {
         }
         final class Rail {
             final ArrayList<View> tiles=new ArrayList<>();
-            final int row=rows.size();
-            final int h;
+            final int row=rows.size(),h;
             final LinearLayout strip=new LinearLayout(Showcase.this);
             final HorizontalScrollView carousel=new HorizontalScrollView(Showcase.this);
             Rail(String heading,int height){
                 h=height;rows.add(tiles);
-                TextView name=label(heading,19,TEXT,true);name.setLetterSpacing(-.012f);
-                name.setPadding(dx(inset),0,dx(inset),0);
-                column.addView(name,MATCH,d(30));
+                if(!heading.isEmpty()){
+                    contentRows++;
+                    TextView name=label(heading,18,TEXT,true);name.setLetterSpacing(-.014f);
+                    name.setPadding(dx(inset),0,dx(inset),0);column.addView(name,MATCH,d(24));
+                }
                 carousel.setHorizontalScrollBarEnabled(false);carousel.setFocusable(false);
                 carousel.setOverScrollMode(View.OVER_SCROLL_NEVER);
                 carousel.setDescendantFocusability(ViewGroup.FOCUS_AFTER_DESCENDANTS);
-                strip.setPadding(dx(inset),d(6),dx(inset),d(12));strip.setClipChildren(false);
+                strip.setPadding(dx(inset),d(4),dx(inset),d(6));strip.setClipChildren(false);
                 strip.setClipToPadding(false);
-                carousel.addView(strip,WRAP,MATCH);
-                column.addView(carousel,MATCH,d(h+18));
+                carousel.addView(strip,WRAP,MATCH);column.addView(carousel,MATCH,d(h+10));
             }
-            void clearCards(){releaseArt(strip);strip.removeAllViews();tiles.clear();}
-            FrameLayout tile(int w,int tint,Runnable action){
-                int index=tiles.size();
+            void chip(String title,String value){
+                int w=Math.min(225,Math.max(44,(int)(label(title,14,TEXT,true).getPaint().measureText(title)/scale)+24));
+                FrameLayout tile=tile(w,0,"filter:"+value,()->displayHome(value,"filter:"+value));
+                boolean active=value.equals(filter);
+                TextView text=write(tile,title,6,0,w-12,h,14,active?INK:SUB,true);
+                text.setGravity(Gravity.CENTER);
+                View.OnFocusChangeListener state=(v,f)->{
+                    text.setTextColor(active||f?INK:SUB);
+                    tile.setBackground(shape(f?MINT:active?Color.WHITE:0,14,0));
+                    if(f)v.post(()->{if(page==mark&&v.isFocused())ensure(v);});
+                };
+                tile.setOnFocusChangeListener(state);state.onFocusChange(tile,tile.isFocused());
+            }
+            FrameLayout tile(int w,int tint,String key,Runnable action){
                 FrameLayout tile=new FrameLayout(Showcase.this);
-                tile.setBackground(cover(tint));tile.setClipToOutline(true);
+                GradientDrawable cover=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{tint,0xff14141b});
+                cover.setCornerRadius(d(7));cover.setStroke(1,0x26ffffff);
+                tile.setBackground(cover);tile.setClipToOutline(true);
                 LinearLayout.LayoutParams lp=new LinearLayout.LayoutParams(dx(w),d(h));
                 lp.rightMargin=dx(gutter);
-                strip.addView(tile,lp);tiles.add(tile);target(tile,row,index,action);
+                target(tile,row,tiles.size(),action);tiles.add(tile);targets.put(key,tile);
+                if(initial==null&&!key.startsWith("filter:"))initial=tile;
                 tile.setOnFocusChangeListener((v,f)->{
-                    tile.setForeground(f?shape(0,7,Color.WHITE):null);animateTile(tile,f);
+                    tile.setForeground(f?shape(0,7,Color.WHITE):null);
+                    float factor=f?1.03f:1f;v.animate().scaleX(factor).scaleY(factor).setDuration(125).start();
                     if(!f)return;
-                    cardsVisited=true;
+                    tile.post(()->{if(page==mark&&tile.isFocused())ensure(tile);});
                     ui.postDelayed(()->{
                         if(page!=mark||!tile.isFocused())return;
                         Object hook=tile.getTag();if(hook instanceof Runnable)((Runnable)hook).run();
-                    },250);
-                    tile.post(()->{
-                        if(page!=mark||!tile.isFocused())return;
-                        int left=tile.getLeft()-dx(inset),right=tile.getRight()+dx(inset);
-                        if(left<carousel.getScrollX())carousel.smoothScrollTo(Math.max(0,left),0);
-                        else if(right>carousel.getScrollX()+carousel.getWidth())carousel.smoothScrollTo(right-carousel.getWidth(),0);
-                        int top=carousel.getTop()-d(98),bottom=carousel.getBottom()+d(15);
-                        if(row==1){scroll.smoothScrollTo(0,0);return;}
-                        if(top<scroll.getScrollY())scroll.smoothScrollTo(0,Math.max(0,top));
-                        else if(bottom>scroll.getScrollY()+scroll.getHeight())scroll.smoothScrollTo(0,bottom-scroll.getHeight());
-                    });
+                    },225);
                 });
-                return tile;
+                strip.addView(tile,lp);return tile;
             }
             void end(String caption,Runnable more){
-                FrameLayout tile=tile(129,0xff272a32,more);
-                write(tile,caption+"   ›",0,0,129,h,15,MINT,true).setGravity(Gravity.CENTER);
+                FrameLayout tile=tile(148,0xff232831,"end:"+row,more);
+                write(tile,caption+"   ›",0,0,148,h,15,MINT,true).setGravity(Gravity.CENTER);
             }
         }
     }

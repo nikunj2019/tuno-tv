@@ -125,7 +125,7 @@ PY
 }
 touch "$work/hold-sync"
 launch
-snapshot 00-home "Watch live" "Live now" "Live TV" "Movies" "Sports Mix"
+snapshot 00-home "India News" "Live now" "Live TV" "Movies" "Sports Mix"
 tap 00-home "Live TV"
 snapshot 01-live "Hindi News" "India News"
 size_check 01-live 1920 1080
@@ -152,10 +152,9 @@ snapshot 05-results "India News"
 key BACK
 # A new activity also checks that the account reconnects automatically.
 launch
-snapshot 06-home "Live TV" "Movies" "Watch live" "Live now"
+snapshot 06-home "Live TV" "Movies" "India News" "Live now"
 # Test the first home card without touch input, then verify the same card has
-# focus on return. Check the focused subtree, not the duplicated hero title.
-key DPAD_DOWN
+# focus on return. Check the focused subtree, not the tab label.
 snapshot 06a-home-card "Live now"
 key DPAD_CENTER
 wait_for_bars expanded
@@ -176,7 +175,7 @@ def focus_title(name):
     return " ".join(n.get("text","")+" "+n.get("content-desc","") for n in node.iter("node")).casefold()
 before=focus_title("06a-home-card")
 after=focus_title("06c-home-return")
-# The fixture puts English News first. A remote returning to the hero is a
+# The fixture puts English News first. A remote returning to the navigation is a
 # regression even when the correct title is still visible lower down.
 assert "india news" in before and "india news" in after, (before,after)
 PY
@@ -292,7 +291,7 @@ adb shell am force-stop tv.indi.player.preview
 adb shell wm size 1536x1384
 sleep 1
 launch
-snapshot 09-tall-home "Live TV" "Movies" "Watch live" "Live now" "Channel groups"
+snapshot 09-tall-home "Live TV" "Movies" "India News" "Live now" "Gujarati" "Recently watched"
 tap 09-tall-home "Live TV"
 snapshot 09-tall-live "Hindi News" "Gujarati"
 size_check 09-tall-live 1536 1384
@@ -328,8 +327,8 @@ PY
 }
 # Synthetic 16:9 broadcast test pattern served on loopback only, outside the APK.
 launch
-snapshot 11a-reopen "Watch live"
-tap 11a-reopen "Watch live"
+snapshot 11a-reopen "India News"
+tap 11a-reopen "India News"
 sleep 5
 adb exec-out screencap -p > evidence/11b-fit.png
 check_framing fit
@@ -361,7 +360,39 @@ key BACK
 snapshot 15-cancel "Retry" "Connection canceled"
 rm "$work/stall"
 launch
-snapshot 16-saved "Live TV"
+snapshot 16-saved "Live TV" "Movies" "Series" "Settings"
+# Personalize one specific provider group, reconnect and undo the change.
+# The fixture intentionally includes GUJARATI 24X7, GUJARATI MOVIES and
+# GUJARATI SERIES. Match the Live group title exactly, never a substring.
+tap 16-saved "Settings"
+snapshot 16a-settings "Customize Home"
+tap 16a-settings "Customize Home"
+snapshot 16b-custom "Languages" "Manage groups" "Home rows" "Startup screen" "Card size" "Family filter"
+tap 16b-custom "Manage groups"
+snapshot 16c-groups 'text="GUJARATI"' "Shown" "Pin"
+tap 16c-groups "Gujarati"
+tap 16c-groups "Done"
+sleep 1
+launch
+snapshot 16d-personalized "Live TV" "Settings"
+tap 16d-personalized "Live TV"
+snapshot 16e-hidden "Hindi News" "English News"
+if grep -Fiq 'text="GUJARATI"' evidence/16e-hidden.xml; then
+  echo "Hidden Gujarati group remained in the Live TV list"
+  exit 1
+fi
+# The settings entry and menu buttons stay fixed at this viewport. Reuse
+# their measured bounds. Read the new group state before restoring it.
+tap 16e-hidden "Settings"
+tap 16a-settings "Customize Home"
+tap 16b-custom "Manage groups"
+snapshot 16f-reopen 'text="GUJARATI"' 'text="Hidden"'
+tap 16f-reopen "Gujarati"
+tap 16f-reopen "Done"
+snapshot 16g-reloaded "Live TV" "Settings"
+tap 16g-reloaded "Live TV"
+snapshot 16h-restored "Hindi News" 'text="GUJARATI"' "English News"
+
 touch "$work/slow"
 launch
 sleep 31

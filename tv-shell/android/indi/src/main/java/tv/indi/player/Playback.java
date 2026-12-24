@@ -34,6 +34,21 @@ abstract class Playback extends Tv {
         return false;
     }
     List<Item> channelOrder(){return channels;}
+    List<Item> recentChannels(){
+        List<Item> recent=new ArrayList<>();
+        List<History.Record> ids=History.read(pref.getString(scope+"recent","[]"));
+        if(ids.isEmpty()){
+            String id=pref.getString(scope+"last","");
+            for(Item i:channels)if(i.id.equals(id)){recent.add(i);break;}
+        }else{
+            Map<String,Item> byId=new HashMap<>();
+            for(Item i:channels)byId.put(i.id,i);
+            for(History.Record r:ids){
+                Item i=byId.get(r.id);if(i!=null&&r.matches(i))recent.add(i);
+            }
+        }
+        return recent;
+    }
     void leavePlayback(){home();}
     boolean videoZoom(){return pref.getBoolean("videoZoom",false);}
     String videoFitLabel(){return "Video size     "+(videoZoom()?"Fill (crop)":"Fit (full picture)");}
@@ -52,6 +67,7 @@ abstract class Playback extends Tv {
     }
     class Pane {
         final Item item;
+        Item parent; boolean recorded;
         final String ep;
         final Portal source=portal;
         final FrameLayout frame=new FrameLayout(Playback.this);
@@ -65,7 +81,7 @@ abstract class Playback extends Tv {
                 AspectRatioFrameLayout.RESIZE_MODE_ZOOM:AspectRatioFrameLayout.RESIZE_MODE_FIT);
         }
         Pane(Item i,String episode){
-            item=i;ep=episode;
+            item=i;parent=i;ep=episode;
             frame.setBackgroundColor(0xff000000);
             surface.setShutterBackgroundColor(0xff000000);
             surface.setUseController(false);surface.setFocusable(false);
@@ -79,7 +95,7 @@ abstract class Playback extends Tv {
         String resumeKey(){return scope+"position."+item.key()+"."+ep;}
         void save(){
             if(player!=null&&!item.live()&&player.getDuration()>0)
-                pref.edit().putLong(resumeKey(),player.getDuration()-player.getCurrentPosition()<3000?0:player.getCurrentPosition()).apply();
+                History.save(pref,scope,parent,item,ep,player.getDuration()-player.getCurrentPosition()<3000?0:player.getCurrentPosition(),player.getDuration());
         }
         void dispose(){
             version++;save();
@@ -112,7 +128,11 @@ abstract class Playback extends Tv {
                         if(seq!=version)return;
                         if(state==Player.STATE_READY){
                             error.setText("");
-                            if(item.live()&&panes.size()==1)pref.edit().putString(scope+"last",item.id).apply();
+                            if(item.live()&&panes.size()==1&&!recorded){
+                                recorded=true;
+                                pref.edit().putString(scope+"last",item.id).apply();
+                                History.save(pref,scope,item,item,"",0,0);
+                            }
                             ui.postDelayed(()->{if(seq==version)tries=0;},30000);
                         }
                         if(state==Player.STATE_ENDED){
@@ -170,9 +190,10 @@ abstract class Playback extends Tv {
         panes.clear();video.removeAllViews();focus=0;expanded=false;digits="";
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
-    void play(Item i,String ep){
+    void play(Item i,String ep){play(i,ep,i);}
+    void play(Item i,String ep,Item parent){
         if(!panes.isEmpty()&&panes.get(0).item.live()&&!panes.get(0).item.key().equals(i.key()))previous=panes.get(0).item;
-        release();panes.add(new Pane(i,ep));begin();
+        release();Pane pane=new Pane(i,ep);pane.parent=parent;panes.add(pane);begin();
     }
     void mix(List<Item> items){
         release();for(Item i:items)panes.add(new Pane(i,""));begin();
