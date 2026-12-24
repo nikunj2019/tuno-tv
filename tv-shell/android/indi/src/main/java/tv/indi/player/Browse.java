@@ -184,7 +184,7 @@ abstract class Browse extends Showcase {
                 if(preview){watching();return;}
                 if(!s.query.isEmpty()){query.setText("");return;}
                 if(!s.groupTerm.isEmpty()){filter.setText("");return;}
-                if(results.hasFocus()){rail.requestFocus();return;}
+                if(results.hasFocus()){focusCategory();return;}
                 home();
             });
             browser=this;mark=page;redraw=()->browse(s,results.hasFocus(),preview);
@@ -245,7 +245,7 @@ abstract class Browse extends Showcase {
             results.setOnKeyListener((v,k,e)->{
                 int p=results.getSelectedItemPosition();
                 if(k==KeyEvent.KEYCODE_DPAD_LEFT&&(s.live||p%cols==0)){
-                    if(e.getAction()==0)rail.requestFocus();return true;
+                    if(e.getAction()==0)focusCategory();return true;
                 }
                 if(k==82&&s.live&&p>=0&&p<s.entries.size()){
                     if(e.getAction()==0&&e.getRepeatCount()==0)favorite(s.entries.get(p));return true;
@@ -270,7 +270,7 @@ abstract class Browse extends Showcase {
                         if(!valid()||results.getFirstVisiblePosition()!=first)return;
                         for(int p=first;p<Math.min(s.entries.size(),first+n);p++){
                             Item i=s.entries.get(p);
-                            if(programRequests.add(i.key())&&(i.now.isEmpty()||s.guide&&i.next.isEmpty()))
+                            if((i.now.isEmpty()||s.guide&&i.next.isEmpty())&&programRequests.add(i.key()))
                                 epg(i,()->{if(valid()){cards.notifyDataSetChanged();if(i==highlight)updateSide(i);}});
                         }
                     },280);
@@ -341,12 +341,25 @@ abstract class Browse extends Showcase {
             if(visible.isEmpty()){subtitle.setText("No groups found");}
             else if(s.initialized)status();
         }
+        void focusCategory(){
+            rail.requestFocus();
+            int p=visible.indexOf(s.category);
+            if(p>=0)rail.setSelection(p);
+        }
+        void focusItems(int p){
+            // An explicit category click commits to the list. Exit touch mode
+            // here so the first remote key acts on the highlighted item.
+            if(results.isInTouchMode())results.requestFocusFromTouch();
+            else results.requestFocus();
+            results.setSelection(p);
+            into=false;
+        }
         void activate(String id,boolean enter){
             into=enter;
             if(retryPage&&id.equals(s.category)&&enter){retryFailed();return;}
             if(!id.equals(s.category)){
                 s.change(id);query.setText("");options.notifyDataSetChanged();reload();
-            }else if(enter&&!s.entries.isEmpty()){results.requestFocus();results.setSelection(s.position);into=false;}
+            }else if(enter&&!s.entries.isEmpty()){focusItems(s.position);}
             else if(enter&&!loading)reload();
         }
         boolean local(){return s.live&&(ALL.equals(s.category)||FAV.equals(s.category)||(!syncing()&&byGroup.containsKey(s.category)));}
@@ -410,8 +423,8 @@ abstract class Browse extends Showcase {
             message("");
             if(restore){
                 int p=Math.min(s.entries.size()-1,s.position);
-                if(into){results.requestFocus();into=false;}
-                results.setSelection(p);updateSide(s.entries.get(p));
+                if(into)focusItems(p);else results.setSelection(p);
+                updateSide(s.entries.get(p));
             }else if(highlight==null)updateSide(s.entries.get(0));
         }
         void retryFailed(){

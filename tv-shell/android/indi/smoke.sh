@@ -102,8 +102,16 @@ tap 01-live "Hindi News"
 snapshot 02-hindi "Savera Hindi" "Samay 24"
 test -f "$work/live-filter-used"
 rm "$work/hold-sync"
-key DPAD_RIGHT DPAD_LEFT
+key DPAD_LEFT
 snapshot 03-groups "Hindi News" "Gujarati"
+key DPAD_RIGHT
+snapshot 03a-remote "Savera Hindi" "Samay 24"
+python3 - <<'FOCUS'
+from xml.etree.ElementTree import parse
+for name, target in [('03-groups','hindi news'),('03a-remote','savera hindi')]:
+    selected=[n.get('text','').lower() for n in parse("evidence/"+name+".xml").iter("node") if n.get("selected")=="true"]
+    assert target in selected,(name,selected)
+FOCUS
 key SEARCH
 snapshot 04-search "Search everything"
 size_check 04-search 1920 1080

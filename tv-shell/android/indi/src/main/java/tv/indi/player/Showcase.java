@@ -174,14 +174,14 @@ abstract class Showcase extends Playback {
             if(!i.art.isEmpty()){
                 ImageView icon=new ImageView(Showcase.this);
                 icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                put(card,icon,12,10,48,28);
+                put(card,icon,10,5,61,34);
                 Glide.with(Showcase.this).load(i.art).fitCenter().into(icon);
             }else{
                 TextView pill=write(card,"LIVE",12,12,43,18,10,MINT,true);
                 pill.setGravity(Gravity.CENTER);pill.setLetterSpacing(.08f);
                 pill.setBackground(shape(0x2569f8d1,5,0));
             }
-            TextView id=write(card,(starred(i)?"★  ":"")+i.num,59,10,99,25,13,SUB,true);
+            TextView id=write(card,(starred(i)?"★  ":"")+i.num,71,10,87,25,13,SUB,true);
             id.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
             write(card,i.name,12,40,146,25,16,TEXT,true);
             TextView subtitle=write(card,i.now.isEmpty()?i.group:i.now,12,65,146,22,13,SUB,false);
