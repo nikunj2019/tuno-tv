@@ -1,11 +1,22 @@
 #!/bin/bash
 set -euo pipefail
-mkdir -p evidence
+mkdir -p assets evidence
+echo '{"url":"http://127.0.0.1:18764/stalker_portal/c","mac":"00:00:00:00:00:01"}' > assets/portal.json
+cp indi-release-unsigned.apk fixture.apk
+zip -q fixture.apk assets/portal.json
+keytool -genkeypair -alias fixture -keystore "$RUNNER_TEMP/fixture.p12" -storepass testing -keypass testing -dname "CN=Emulator" -keyalg RSA -validity 2
+"$ANDROID_HOME/build-tools/35.0.0/apksigner" sign --ks "$RUNNER_TEMP/fixture.p12" --ks-pass pass:testing --out Indi-TV.apk fixture.apk
+python3 tv-shell/android/indi/fixture.py &
+server=$!
+trap 'kill "$server"; adb logcat -d -s AndroidRuntime:E > evidence/errors.txt' EXIT
+adb reverse tcp:18764 tcp:18764
 adb install -r Indi-TV.apk
 adb shell input keyevent 82
 adb logcat -c
-adb shell am start -W -n tv.indi.player.preview/tv.indi.player.MainActivity
-trap 'adb logcat -d -s AndroidRuntime:E > evidence/errors.txt' EXIT
+launch(){
+  adb shell am force-stop tv.indi.player.preview
+  adb shell am start -W -n tv.indi.player.preview/tv.indi.player.MainActivity
+}
 snapshot(){
   sleep 1
   adb exec-out screencap -p > "evidence/$1.png"
@@ -16,29 +27,32 @@ snapshot(){
 key(){
   for k in "$@"; do adb shell input keyevent "$k"; sleep .25; done
 }
-snapshot 01-setup "Try demo"
-key DPAD_DOWN DPAD_DOWN DPAD_DOWN DPAD_RIGHT DPAD_CENTER
-sleep 1
-snapshot 02-home "Sports Mix"
+launch
+snapshot 01-home "Sports Mix"
+grep -q "Loading more" evidence/01-home.xml
 key DPAD_RIGHT DPAD_CENTER
-snapshot 03-picker "Choose 4 channels"
+snapshot 02-picker "Choose 4 channels"
 key DPAD_CENTER DPAD_DOWN DPAD_CENTER DPAD_DOWN DPAD_CENTER DPAD_DOWN DPAD_CENTER
-snapshot 04-selected "4 / 4"
-key DPAD_CENTER
-sleep 2
-adb exec-out screencap -p > evidence/05-grid.png
-key DPAD_RIGHT DPAD_DOWN DPAD_CENTER
-adb exec-out screencap -p > evidence/06-full.png
-key BACK BACK
-snapshot 07-home "Sports Mix"
-key DPAD_CENTER
-sleep 2
-adb exec-out screencap -p > evidence/08-video.png
-key DPAD_CENTER
-snapshot 09-list "Search everything"
+snapshot 03-selected "4 / 4"
+key BACK
 key SEARCH
-snapshot 10-search "Search everything"
+snapshot 04-search "Search everything"
 adb shell input text India
-snapshot 11-results "India Today"
+snapshot 05-results "India News"
+touch reject
+launch
+snapshot 06-denied "Retry"
+grep -q 'declined this device' evidence/06-denied.xml
+rm reject
+key DPAD_CENTER
+snapshot 07-retry "Sports Mix"
+touch stall
+launch
+snapshot 08-pending "Cancel"
+key BACK
+snapshot 09-cancel "Retry"
+rm stall
+launch
+snapshot 10-saved "Sports Mix"
 adb logcat -d -s AndroidRuntime:E > evidence/errors.txt
 ! grep -F "Process: tv.indi.player.preview," evidence/errors.txt

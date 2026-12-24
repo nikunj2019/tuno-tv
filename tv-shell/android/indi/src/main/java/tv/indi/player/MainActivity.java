@@ -13,7 +13,7 @@ import java.util.concurrent.*;
 import static tv.indi.player.Portal.*;
 
 public final class MainActivity extends Playback {
-    final List<Item> library=new ArrayList<>(), chosen=new ArrayList<>();
+    final List<Item> chosen=new ArrayList<>();
     final List<String> groups=new ArrayList<>();
     final Map<String,Integer> positions=new HashMap<>();
     String group="All channels";
@@ -24,8 +24,11 @@ public final class MainActivity extends Playback {
     boolean held;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
-        if(pref.contains("url"))connect(pref.getString("url",""),pref.getString("mac",""),pref.getString("sn",""),true);
-        else setup("");
+        JSONObject preset=defaults();
+        String address=pref.getString("url",preset.optString("url")).trim();
+        String mac=pref.getString("mac",preset.optString("mac")).trim();
+        if(address.isEmpty()||mac.isEmpty())setup("");
+        else connect(address,mac,pref.getString("sn",preset.optString("sn")),true);
     }
     void cancel(){
         if(pending!=null)pending.close();pending=null;
@@ -48,14 +51,14 @@ public final class MainActivity extends Playback {
         url.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         EditText mac=input("Registered MAC address",pref.getString("mac",preset.optString("mac")),40,278,458);
         EditText sn=input("Serial number   (optional)",pref.getString("sn",""),40,338,458);
-        TextView connectButton=button("Connect",40,405,224,47,()->{
+        TextView connectButton=button(message.isEmpty()?"Connect":"Retry",40,405,224,47,()->{
             String address=url.getText().toString().trim();
             String id=mac.getText().toString().trim(),s=sn.getText().toString().trim();
             pref.edit().putString("draftUrl",address).putString("draftMac",id).putString("draftSn",s).apply();
             connect(address,id,s,false);
         });
-        button("Try demo",278,405,220,47,this::demoMode);
-        if(preset.has("mac")){
+        if(!channels.isEmpty())button("Back",278,405,220,47,this::home);
+        if(preset.has("mac")||pref.contains("mac")){
             mac.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
             mac.setOnFocusChangeListener((v,f)->{
                 mac.setTransformationMethod(f?null:android.text.method.PasswordTransformationMethod.getInstance());
@@ -76,9 +79,23 @@ public final class MainActivity extends Playback {
         try{pending=new Portal(address,id,serial);}catch(Problem ex){setup(ex.getMessage());return;}
         Portal next=pending;
         screen(()->setup("Connection canceled."),true);
-        text("Connecting…",40,205,620,70,42,TEXT,true);
-        text("Checking your account and loading channels",40,280,700,44,18,SUB,false);
+        text("Opening Indi TV",40,152,680,66,41,TEXT,true);
+        TextView state=text(next.stage,41,234,790,41,22,MINT,true);
+        TextView elapsed=text("",41,281,700,34,17,SUB,false);
         button("Cancel",40,350,165,44,back).requestFocus();int mark=page;
+        long start=SystemClock.elapsedRealtime();
+        ui.post(new Runnable(){
+            public void run(){
+                if(pending!=next||page!=mark)return;
+                long seconds=(SystemClock.elapsedRealtime()-start)/1000;
+                if(seconds>=30){
+                    setup(next.stage+"  •  Timed out after 30 seconds. Check your network or retry.");return;
+                }
+                state.setText(next.stage);
+                elapsed.setText(seconds+"s elapsed    •    Back to edit portal details");
+                ui.postDelayed(this,250);
+            }
+        });
         pool.execute(()->{
             try{
                 List<Item> result=next.connect();
@@ -87,36 +104,51 @@ public final class MainActivity extends Playback {
                     pref.edit().putString("url",address).putString("mac",id).putString("sn",serial)
                         .remove("draftUrl").remove("draftMac").remove("draftSn").apply();
                     ready(next,result);
+                    if(next.nextPage>0)loadRemaining(next);
                     if(startup&&pref.getBoolean("auto",false)){
                         Item last=last();if(last!=null)play(last,"");
                     }
                 });
-            }catch(Exception e){later(mark,()->setup(e instanceof Problem?e.getMessage():"Connection failed. Check the portal and try again."));}
+            }catch(Exception e){later(mark,()->setup(next.stage+"  •  "+Portal.explain(e)));}
         });
     }
     void ready(Portal next,List<Item> result){
-        release();if(portal!=null)portal.close();portal=next;demo=next==null;
-        scope=demo?"demo.":Integer.toHexString((next.base+next.mac).hashCode())+".";
+        release();if(portal!=null)portal.close();portal=next;partial=false;
+        scope=Integer.toHexString((next.base+next.mac).hashCode())+".";
         previous=null;chosen.clear();positions.clear();channels.clear();channels.addAll(result);
         groups.clear();group="All channels";groups.add(group);groups.add("Favorites");
         Set<String> unique=new LinkedHashSet<>();for(Item i:channels)unique.add(i.group);groups.addAll(unique);
         home();
     }
-    void demoMode(){
-        library.clear();
-        String[][] f={{"301","Arena Sports","Cricket","India vs Australia","Highlights"},{"302","Matchday","Football","City vs United","League review"},
-            {"303","Courtside","Basketball","New York vs Miami","Overtime"},{"304","Speed TV","Racing","Singapore GP","Pit lane"},
-            {"101","India Today","News","Evening news","Business"},{"202","Cinema","Hindi","The Last Train","Movie night"},
-            {"401","Wild","Nature","Ocean Giants","Wild India"},{"502","Gujarat Live","Gujarati","Surat Today","Ahmedabad Live"},
-            {"601","Across India","Travel","",""},{"602","Sands of Kutch","Gujarati","",""},{"603","Monsoon Files","Hindi","",""}};
-        List<Item> live=new ArrayList<>();
-        for(int n=0;n<f.length;n++){
-            String[] a=f[n];Map<String,String> map=new HashMap<>();
-            map.put("id",a[0]);map.put("number",a[0]);map.put("name",a[1]);map.put("genre",a[2]);
-            Item i=new Item(n<8?LIVE:n<10?MOVIE:SERIES,new JSONObject(map),Collections.emptyMap());
-            i.now=a[3];i.next=a[4];if(i.live())live.add(i);else library.add(i);
-        }
-        ready(null,live);
+    interface OnPage {void accept(List<Item> items);}
+    OnPage updateRows;
+    boolean partial;
+    TextView sync;
+    void loadRemaining(Portal active){
+        partial=true;syncLabel();
+        pool.execute(()->{
+            try{
+                while(active.nextPage>0&&!active.closed){
+                    List<Item> items=active.more();
+                    boolean complete=active.nextPage==0;
+                    ui.post(()->{
+                        if(portal!=active||active.closed)return;
+                        channels.addAll(items);
+                        for(Item i:items)if(!groups.contains(i.group))groups.add(i.group);
+                        partial=!complete;syncLabel();
+                        if(updateRows!=null)updateRows.accept(items);
+                    });
+                    if(!complete)Thread.sleep(150);
+                }
+            }catch(Exception e){
+                ui.post(()->{if(active==portal&&!active.closed){
+                    partial=false;syncLabel();say("Loaded "+channels.size()+" channels. Reconnect to refresh the full list.");
+                }});
+            }
+        });
+    }
+    void syncLabel(){
+        if(sync!=null)sync.setText(partial?"Loading more   •   "+channels.size():"");
     }
     Item last(){for(Item i:channels)if(i.id.equals(pref.getString(scope+"last","")))return i;return null;}
     boolean starred(Item i){return pref.getBoolean(scope+"star."+i.key(),false);}
@@ -127,10 +159,6 @@ public final class MainActivity extends Playback {
     }
     void home(){
         release();selecting=false;screen(this::finish,true);
-        if(demo){
-            ImageView cover=(ImageView)layer.getChildAt(0);
-            cover.setImageResource(R.drawable.cricket);
-        }
         fade(0,INK,0,191,MATCH,217,true);
         button("Search",200,18,96,37,()->search(this::home));
         button("Live TV",307,18,94,37,this::switcher);
@@ -139,14 +167,15 @@ public final class MainActivity extends Playback {
         button("Series",615,18,88,37,()->catalog(SERIES,1));
         button("Settings",714,18,96,37,this::settings);
         Item hero=last()==null?channels.get(0):last();
-        text((demo?"OFFLINE DEMO":"LIVE TV")+"     /     "+hero.group.toUpperCase(Locale.ROOT),40,113,660,28,15,MINT,true);
+        text("LIVE TV"+"     /     "+hero.group.toUpperCase(Locale.ROOT),40,113,660,28,15,MINT,true);
         text(hero.now.isEmpty()?hero.name:hero.now,38,139,620,63,39,TEXT,true);
-        text(hero.num+"    •    "+hero.name+(demo?"    •    Sample listings":""),41,202,650,30,18,SUB,false);
+        text(hero.num+"    •    "+hero.name,41,202,650,30,18,SUB,false);
         button("▶   Watch",40,249,150,47,()->play(hero,"")).requestFocus();
         button("▦   Sports Mix",203,249,167,47,this::mixer);
         button("★   Favorites",383,249,153,47,()->{group="Favorites";switcher();});
+        sync=text("",670,310,250,32,15,MINT,true);syncLabel();
         text("On now",39,307,500,38,23,TEXT,true);
-        List<Item> top=new ArrayList<>();for(Item i:channels)if(starred(i)&&top.size()<4)top.add(i);
+        List<Item> top=new ArrayList<>();for(Item i:channels){if(top.size()==4)break;if(starred(i))top.add(i);}
         for(Item i:channels){if(top.size()==4)break;if(!top.contains(i))top.add(i);}
         for(int n=0;n<top.size();n++){
             Item i=top.get(n);int x=40+223*n;
@@ -154,8 +183,7 @@ public final class MainActivity extends Playback {
             cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
             cover.setBackground(shape(CARD,9,0));cover.setClipToOutline(true);
             box(layer,cover,x,354,210,111);
-            if(demo)com.bumptech.glide.Glide.with(this).load(clip(i)).centerCrop().into(cover);
-            else if(i.art.startsWith("http"))com.bumptech.glide.Glide.with(this).load(i.art).fitCenter().into(cover);
+            if(i.art.startsWith("http"))com.bumptech.glide.Glide.with(this).load(i.art).fitCenter().into(cover);
             else cover.setImageResource(R.drawable.hills);
             fade(0,0xfa08101b,x,385,210,81,true);
             TextView card=button(i.name,x,354,210,112,()->play(i,""));
@@ -164,14 +192,14 @@ public final class MainActivity extends Playback {
             card.setOnFocusChangeListener((v,f)->{
                 card.setBackground(shape(0,10,f?MINT:0));card.setTextColor(f?MINT:TEXT);
             });
-            if(!demo)epg(i,()->card.setText(i.now.isEmpty()?i.name:i.now));
+            epg(i,()->card.setText(i.now.isEmpty()?i.name:i.now));
         }
-        hint(demo?"Silent sample clips    •    Try Sports Mix for up to four screens    •    Settings to connect":"Hold OK   Search       •       Menu on a channel   Favorite       •       Back   Exit");
+        hint("Hold OK   Search       •       Menu on a channel   Favorite       •       Back   Exit");
     }
     void settings(){
         screen(this::home,true);
         text("Settings",40,78,540,64,37,TEXT,true);
-        button(demo?"Connect a Stalker portal":"Change portal",40,156,392,45,()->setup("")).requestFocus();
+        button("Change portal",40,156,392,45,()->setup("")).requestFocus();
         button("Start on last channel     "+(pref.getBoolean("auto",false)?"On":"Off"),40,215,392,45,()->toggle("auto",false));
         button("Auto reconnect     "+(pref.getBoolean("retry",true)?"On":"Off"),40,274,392,45,()->toggle("retry",true));
         button("Forget saved portal and history",40,333,392,45,()->{
@@ -182,18 +210,18 @@ public final class MainActivity extends Playback {
             });
         });
         button("About Indi TV",40,392,392,45,()->{
-            screen(this::settings,false);text("Indi TV   /   0.1.0 preview",40,77,800,56,32,TEXT,true);
+            screen(this::settings,false);text("Indi TV   /   0.1.1 preview",40,77,800,56,32,TEXT,true);
             TextView v=text("Based on IPTVnator  •  4gray/iptvnator\n\n"+getString(R.string.notice),40,140,870,330,14,SUB,false);
             v.setSingleLine(false);hint("Back   Settings");
         });
-        hint("Preview 0.1.0   •   "+channels.size()+" channels   •   "+(demo?"Offline demo":"Stalker / Ministra"));
+        hint("Preview 0.1.1   •   "+channels.size()+" channels   •   "+"Stalker / Ministra");
     }
     void toggle(String k,boolean def){pref.edit().putBoolean(k,!pref.getBoolean(k,def)).apply();settings();}
 
     interface Pick{void choose(Item item);}
     boolean sidebar;
     void epg(Item item,Runnable done){
-        if(demo||!item.live()||!item.now.isEmpty())return;
+        if(!item.live()||!item.now.isEmpty())return;
         Portal p=portal;int mark=page;
         pool.execute(()->{try{if(!p.closed)p.guide(item);}catch(Exception ignored){}later(mark,done);});
     }
@@ -247,7 +275,7 @@ public final class MainActivity extends Playback {
         return lv;
     }
     Set<String> loaded=new HashSet<>();
-    @Override void clear(Runnable b){super.clear(b);sidebar=false;list=null;}
+    @Override void clear(Runnable b){super.clear(b);sidebar=false;list=null;updateRows=null;sync=null;}
     void switcher(){
         boolean playing=!panes.isEmpty();
         if(playing){
@@ -262,6 +290,10 @@ public final class MainActivity extends Playback {
         if(playing&&data.contains(panes.get(0).item))positions.put(group,data.indexOf(panes.get(0).item));
         if(data.isEmpty())text("Press Menu on a channel to favorite it.",36,220,490,55,18,SUB,false);
         else rows(data,34,167,470,315,false,group,i->play(i,"")).requestFocus();
+        if(list!=null)updateRows=items->{
+            for(Item i:items)if(group.equals(groups.get(0))||(group.equals("Favorites")?starred(i):i.group.equals(group)))data.add(i);
+            ((Rows)list.getAdapter()).notifyDataSetChanged();
+        };
         hint("← →   Groups       OK   Watch       Menu   Favorite       Hold OK   Search");
     }
     void categories(){
@@ -281,6 +313,7 @@ public final class MainActivity extends Playback {
         text("CHANNEL",108,118,230,30,14,MINT,true);text("ON NOW",385,118,231,30,14,MINT,true);
         text("UP NEXT",653,118,224,30,14,MINT,true);
         rows(channels,35,153,890,332,true,"guide",i->play(i,"")).requestFocus();
+        updateRows=items->((Rows)list.getAdapter()).notifyDataSetChanged();
         hint("OK   Watch       Menu   Favorite       •       Guide data depends on your provider");
     }
     void openGuide(Item i){
@@ -312,6 +345,11 @@ public final class MainActivity extends Playback {
             watch.setText("Watch   "+chosen.size()+" / "+limit);
             ((Rows)list.getAdapter()).notifyDataSetChanged();if(chosen.size()==limit)watch.requestFocus();
         });
+        updateRows=items->{
+            String s=filter.getText().toString();
+            for(Item i:items)if(i.matches(s))matches.add(i);
+            ((Rows)lv.getAdapter()).notifyDataSetChanged();
+        };
         observe(filter,()->{
             matches.clear();String s=filter.getText().toString();for(Item i:channels)if(i.matches(s))matches.add(i);
             ((Rows)lv.getAdapter()).notifyDataSetChanged();lv.setSelection(0);
@@ -338,12 +376,18 @@ public final class MainActivity extends Playback {
         });
         Rows adapter=(Rows)lv.getAdapter();
         count.setText(channels.size()+" channels     •     Type to search across the portal");
+        updateRows=items->{
+            String term=q.getText().toString().trim();
+            for(Item i:items)if(term.isEmpty()||i.matches(term))found.add(i);
+            adapter.notifyDataSetChanged();
+            count.setText(found.size()+" matches"+(partial?"   •   Loading more channels":""));
+        };
         observe(q,()->{
             int rev=++revision,mark=page;String term=q.getText().toString().trim();
             found.clear();for(Item i:channels)if(term.isEmpty()||i.matches(term))found.add(i);
-            if(demo)for(Item i:library)if(i.matches(term))found.add(i);
+
             adapter.notifyDataSetChanged();lv.setSelection(0);
-            boolean remote=term.length()>=2&&!demo;Portal p=portal;
+            boolean remote=term.length()>=2;Portal p=portal;
             count.setText(found.size()+" matches"+(remote?"    •    Checking movies and series…":""));
             if(remote)ui.postDelayed(()->{
                 if(page!=mark||revision!=rev)return;
@@ -364,14 +408,13 @@ public final class MainActivity extends Playback {
         text((kind.equals(MOVIE)?"Movies":"Series")+"    /    "+n,36,65,390,52,31,TEXT,true);
         button("Search",480,70,125,42,()->search(()->catalog(kind,n)));
         if(n>1)button("‹  Previous",619,70,137,42,()->catalog(kind,n-1));
-        if(!demo)button("Next  ›",770,70,145,42,()->catalog(kind,n+1));
+        button("Next  ›",770,70,145,42,()->catalog(kind,n+1));
         TextView wait=text("Loading…",35,156,755,49,20,SUB,false);
         hint("OK   Details       Hold OK   Search       Back   Home");
         pool.execute(()->{
             try{
                 List<Item> data=new ArrayList<>();
-                if(p==null){for(Item i:library)if(i.type.equals(kind))data.add(i);}
-                else data.addAll(p.catalog(kind,"",n,""));
+                data.addAll(p.catalog(kind,"",n,""));
                 later(mark,()->{
                     if(data.isEmpty()){wait.setText("No more titles. Choose Previous or Back.");return;}
                     wait.setVisibility(View.GONE);
@@ -395,10 +438,10 @@ public final class MainActivity extends Playback {
             pool.execute(()->{
                 List<Item> episodes=new ArrayList<>();
                 try{
-                    List<Item> seasons=p==null||item.data.optJSONArray("series")!=null?
+                    List<Item> seasons=item.data.optJSONArray("series")!=null?
                         Collections.singletonList(item):p.catalog(item.type,"",1,item.id);
                     for(Item season:seasons){
-                        JSONArray a=p==null?new JSONArray("[1,2,3,4]"):season.data.optJSONArray("series");
+                        JSONArray a=season.data.optJSONArray("series");
                         if(a==null){if(!season.cmd.isEmpty())episodes.add(season);continue;}
                         for(int k=0;k<a.length();k++){
                             JSONObject d=new JSONObject(season.data.toString());

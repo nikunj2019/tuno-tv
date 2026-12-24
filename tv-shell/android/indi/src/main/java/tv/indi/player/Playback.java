@@ -1,6 +1,6 @@
 package tv.indi.player;
 
-import android.net.Uri;
+
 import android.widget.*;
 import android.view.*;
 import androidx.media3.common.*;
@@ -15,9 +15,9 @@ import org.tvshell.iptvnator.backend.StalkerIdentity;
 
 abstract class Playback extends Tv {
     Portal portal;
-    boolean demo,expanded,front=true;
+    boolean expanded,front=true;
     int focus=0;
-    String scope="demo.";
+    String scope="";
     final List<Item> channels=new ArrayList<>();
     final ArrayList<Pane> panes=new ArrayList<>();
     Item previous;
@@ -31,15 +31,6 @@ abstract class Playback extends Tv {
     abstract void openGuide(Item i);
     static boolean same(HttpUrl a,HttpUrl b){
         return a!=null&&b!=null&&a.host().equals(b.host())&&a.port()==b.port()&&a.scheme().equals(b.scheme());
-    }
-    int clip(Item i){
-        switch(i.id){
-            case "301":return R.raw.sport0;
-            case "302":return R.raw.sport1;
-            case "303":return R.raw.sport2;
-            case "304":return R.raw.sport3;
-            default:return R.raw.demo;
-        }
     }
     class Pane {
         final Item item;
@@ -76,7 +67,7 @@ abstract class Playback extends Tv {
             failed=false;error.setText("Opening  •  "+item.name);
             pool.execute(()->{
                 try{
-                    String url=source==null?"android.resource://"+getPackageName()+"/"+clip(item):source.resolve(item,ep);
+                    String url=source.resolve(item,ep);
                     ui.post(()->{if(seq==version&&front)prepare(seq,url);});
                 }catch(Exception e){ui.post(()->{if(seq==version)failure();});}
             });
@@ -107,10 +98,7 @@ abstract class Playback extends Tv {
                         }
                     }
                 });
-                if(source==null){
-                    player.setMediaItem(MediaItem.fromUri(Uri.parse(url)));
-                    player.setRepeatMode(Player.REPEAT_MODE_ONE);
-                }else{
+                {
                     // Inject the portal session only for same-origin media requests, never on CDN hops.
                     okhttp3.OkHttpClient media=new okhttp3.OkHttpClient.Builder()
                         .addNetworkInterceptor(chain->{
@@ -131,7 +119,7 @@ abstract class Playback extends Tv {
                     player.setMediaSource(new DefaultMediaSourceFactory(data).createMediaSource(spec.build()));
                 }
                 if(!item.live())player.seekTo(pref.getLong(resumeKey(),0));
-                else if(source==null)player.seekTo(1500L*panes.indexOf(this));
+
                 player.prepare();player.play();
             }catch(RuntimeException e){failure();}
         }
@@ -177,7 +165,7 @@ abstract class Playback extends Tv {
             p.frame.setLayoutParams(lp);p.frame.setVisibility(expanded&&!active?View.GONE:View.VISIBLE);
             p.frame.setForeground(small&&active?shape(0,0,MINT):null);
             if(p.player!=null)p.player.setVolume(active?1:0);
-            p.badge.setText((small&&active?"◉   ":"")+p.item.name+(demo?"    •    DEMO":""));
+            p.badge.setText((small&&active?"◉   ":"")+p.item.name);
             p.badge.setBackground(shape(active?MINT:CARD,7,0));p.badge.setTextColor(active?INK:TEXT);
             p.badge.setVisibility(View.VISIBLE);
         }

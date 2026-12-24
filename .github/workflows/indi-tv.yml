@@ -56,7 +56,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: Indi-TV
+          name: Local-signing
       - name: Boot disposable emulator and test remote
         timeout-minutes: 11
         run: |

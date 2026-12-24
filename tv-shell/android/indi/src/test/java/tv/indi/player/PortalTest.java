@@ -29,6 +29,7 @@ public class PortalTest {
         send("{'js':{'data':[{'id':1,'name':'A'},{'id':1,'name':'A'}]}}");
         send("{'js':{'data':[{'id':1,'name':'A'}]}}");
         assertEquals(1,p.connect().size());
+        assertTrue(p.more().isEmpty());assertEquals(0,p.nextPage);
         server.takeRequest();server.takeRequest();
         assertEquals("Bearer fixture",server.takeRequest().getHeader("Authorization"));
     }
@@ -37,5 +38,31 @@ public class PortalTest {
     }
     @Test(expected=Portal.Problem.class) public void invalid()throws Exception{
         new Portal("https://example.com","wrong","");
+    }
+
+    @Test public void firstPageOpensBeforeMore()throws Exception{
+        p.close();
+        p=new Portal(server.url("/stalker_portal/c").toString(),"00:00:00:00:00:01","");
+        send("{'js':[]}");send("{'js':{'data':[]}}");
+        send("{'js':{'total_items':2,'data':[{'id':1,'name':'A'}]}}");
+        send("{'js':{'total_items':2,'data':[{'id':2,'name':'B'}]}}");
+        assertEquals("A",p.connect().get(0).name);
+        assertEquals(3,server.getRequestCount());
+        assertTrue(server.takeRequest().getPath().startsWith("/stalker_portal/server/load.php?"));
+        assertEquals("B",p.more().get(0).name);
+        assertEquals(0,p.nextPage);
+    }
+    @Test public void missingRouteFallsBack()throws Exception{
+        server.enqueue(new MockResponse().setResponseCode(404));
+        send("{'js':[]}");send("{'js':[{'id':1,'name':'A'}]}");
+        assertEquals(1,p.connect().size());
+        assertTrue(p.endpoint.endsWith("/server/load.php"));
+    }
+    @Test public void protectedChannelsAfterOpenGroups()throws Exception{
+        send("{'js':[]}");send("Authorization failed.");
+        send("{'js':{'token':'fixture','random':'test'}}");send("{'js':{'status':0}}");
+        send("{'js':[{'id':1,'name':'A'}]}");
+        assertEquals(1,p.connect().size());
+        assertEquals(5,server.getRequestCount());
     }
 }
