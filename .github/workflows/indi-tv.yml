@@ -35,3 +35,36 @@ jobs:
           name: Indi-TV
           path: tv-shell/android/Indi-TV.apk
           if-no-files-found: error
+  smoke:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: Indi-TV
+      - name: Boot disposable emulator and test remote
+        timeout-minutes: 11
+        run: |
+          export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          sdkmanager "system-images;android-30;default;x86_64" "emulator" >/dev/null
+          echo no | avdmanager create avd -n indi -k "system-images;android-30;default;x86_64" --force
+          sudo chown "$(id -un)" /dev/kvm
+          emulator -avd indi -no-window -gpu swiftshader_indirect -noaudio -no-snapshot -no-boot-anim -memory 2500 > emulator.log 2>&1 &
+          timeout 200 adb wait-for-device
+          for i in {1..80}; do
+            if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
+            sleep 2
+          done
+          bash tv-shell/android/indi/smoke.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Indi-TV-emulator
+          path: |
+            evidence/
+            emulator.log
+
