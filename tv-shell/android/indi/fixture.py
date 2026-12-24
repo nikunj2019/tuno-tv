@@ -10,8 +10,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         q = parse_qs(urlsplit(self.path).query)
         action = q.get("action", [""])[0]
-        if Path("slow").exists() and action in ("handshake","get_profile","get_all_channels"):
-            sleep(11)
+        if Path("slow").exists() and action in ("handshake","get_profile","get_all_channels","get_ordered_list"):
+            sleep(8)  # Under the 9s read timeout. Four sequential calls exceed 30s.
         data = []
         if action == "handshake":
             data = dict(token="fixture", random="testing")
