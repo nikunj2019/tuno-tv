@@ -111,7 +111,7 @@ final class PlaybackOverlay extends FrameLayout {
         place(t,x,bottom,w,h);return t;
     }
     private TextView cap(String text,int x,int w){
-        TextView t=label(text,x,52,w,28,14,TEXT,true);
+        TextView t=label(text,x,52,w,28,text.length()==1?20:14,TEXT,true);
         t.setGravity(Gravity.CENTER);t.setBackground(host.shape(0x36ffffff,6,0));return t;
     }
     private TextView hint(String key,String name,int x,int w,int space,Runnable action){

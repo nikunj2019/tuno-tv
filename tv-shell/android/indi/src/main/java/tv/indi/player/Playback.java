@@ -188,6 +188,8 @@ abstract class Playback extends Tv {
         hideControls=null;cancelJump();
         layer.setOnClickListener(null);layer.setClickable(false);layer.setOnTouchListener(null);
         layer.setOnLongClickListener(null);layer.setLongClickable(false);
+        layer.setFocusableInTouchMode(false);layer.setFocusable(false);
+        layer.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         layer.setContentDescription(null);
         for(Pane p:panes)p.badge.setVisibility(View.GONE);
         super.clear(b);full=false;
@@ -260,7 +262,12 @@ abstract class Playback extends Tv {
             controls=new PlaybackOverlay(this,selected);
             layer.addView(controls,MATCH,MATCH);
             controls.reveal();
-            layer.setFocusable(false);
+            // Keep one persistent remote target even when the timeline fades out.
+            // Otherwise Android can spend the first D-pad press after a tap
+            // moving focus to the play icon before dispatchKeyEvent sees it.
+            layer.setDescendantFocusability(ViewGroup.FOCUS_BLOCK_DESCENDANTS);
+            layer.setFocusableInTouchMode(true);
+            layer.requestFocus();
             layer.setContentDescription("Show or hide playback controls");
             layer.setOnClickListener(v->{
                 if(!full||page!=mark||controls==null)return;
