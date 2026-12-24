@@ -10,6 +10,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         q = parse_qs(urlsplit(self.path).query)
         action = q.get("action", [""])[0]
+        if Path("slow").exists() and action in ("handshake","get_profile","get_all_channels"):
+            sleep(11)
         data = []
         if action == "handshake":
             data = dict(token="fixture", random="testing")
@@ -35,7 +37,10 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # The test intentionally cancels pending requests.
 
 
 ThreadingHTTPServer(("127.0.0.1", 18764), Handler).serve_forever()

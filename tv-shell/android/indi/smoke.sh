@@ -22,6 +22,7 @@ launch(){
 snapshot(){
   sleep 1
   adb exec-out screencap -p > "evidence/$1.png"
+  adb shell rm -f /sdcard/state.xml
   adb shell uiautomator dump /sdcard/state.xml
   adb exec-out cat /sdcard/state.xml > "evidence/$1.xml"
   grep -q "$2" "evidence/$1.xml" || { cat "evidence/$1.xml"; exit 1; }
@@ -54,11 +55,19 @@ key DPAD_CENTER
 snapshot 07-retry "Sports Mix"
 touch stall
 launch
-snapshot 08-pending "Cancel"
+# The timer changes every second, so UIAutomator cannot wait for an idle screen here.
+sleep 2
+adb exec-out screencap -p > evidence/08-pending.png
 key BACK
 snapshot 09-cancel "Retry"
+grep -q "Connection canceled" evidence/09-cancel.xml
 rm stall
 launch
 snapshot 10-saved "Sports Mix"
+touch slow
+launch
+sleep 31
+snapshot 11-timeout "Timed out after 30 seconds"
+rm slow
 adb logcat -d -s AndroidRuntime:E > evidence/errors.txt
 ! grep -F "Process: tv.indi.player.preview," evidence/errors.txt
