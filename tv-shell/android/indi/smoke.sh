@@ -398,5 +398,65 @@ launch
 sleep 31
 snapshot 17-timeout "Timed out after 30 seconds"
 rm "$work/slow"
+# A single provider category should open a packed, paginated Home grid.
+# Check actual poster bounds, not a fullscreen container or sticky footer.
+kids_grid(){
+  local name=$1 width=$2 height=$3 rows=$4 wait_for=$5
+  launch
+  snapshot "$name-home" 'text="KIDS MOVIES"'
+  tap "$name-home" "KIDS MOVIES"
+  # The first page has only eight titles. Wait for later pages to arrive.
+  snapshot "$name-grid" "Silver Kite" "$wait_for" "android.widget.GridView"
+  key DPAD_DOWN DPAD_DOWN
+  snapshot "$name-down" "android.widget.GridView" "$wait_for"
+  python3 - "$name" "$width" "$height" "$rows" <<'PY'
+import re,struct,sys,xml.etree.ElementTree as ET
+prefix="evidence/"+sys.argv[1]
+w,h,minimum=map(int,sys.argv[2:])
+with open(prefix+"-grid.png","rb") as f:
+    assert struct.unpack(">II",f.read(24)[16:24])==(w,h)
+def check(stage):
+    root=ET.parse(prefix+"-"+stage+".xml")
+    grid=next(n for n in root.iter("node") if n.get("class")=="android.widget.GridView")
+    # The filter chip may remain. A second button for the same, sole
+    # category is redundant and displaces a full row of posters.
+    labels=[n for n in root.iter("node") if n.get("clickable")=="true" and
+            any(t.get("text","").strip().upper()=="KIDS MOVIES" for t in n.iter("node"))]
+    assert len(labels)<=1, (stage,"Duplicate category tile",len(labels))
+    posters={}
+    selected=[]
+    for tile in grid:
+        for node in tile.iter("node"):
+            desc=" ".join(node.get("content-desc","").split())
+            if not desc.upper().endswith(" KIDS MOVIES"):
+                continue
+            assert desc not in posters, (stage,"Repeated movie",desc)
+            posters[desc]=list(map(int,re.findall(r"-?\d+",node.get("bounds"))))
+            if any(t.get("selected")=="true" for t in tile.iter("node")):
+                selected.append(desc)
+    assert posters, (stage,"Missing movie artwork tiles")
+    # Ignore clipped bottom rows and tolerate a small focus enlargement.
+    tallest=max(b-t for l,t,r,b in posters.values())
+    rows=[]
+    for name,(l,t,r,b) in sorted(posters.items(),key=lambda p:p[1][1]):
+        if b-t<.90*tallest: continue
+        if not rows or t-rows[-1][0]>.25*tallest: rows.append((t,[]))
+        rows[-1][1].append(name)
+    assert len(rows)>=minimum and all(len(row)>=4 for _,row in rows[:minimum]), (stage,rows)
+    assert max(b for l,t,r,b in posters.values())>=.75*h, (stage,posters)
+    if stage=="down":
+        assert grid.get("focused")=="true" and len(selected)==1 and selected[0] in rows[1][1], (stage,selected,rows)
+    print(prefix,stage,"full rows",len(rows),"visible titles",len(posters),"selected",selected)
+check("grid")
+check("down")
+PY
+}
+touch "$work/kids-grid"
+kids_grid 18-tv 1920 1080 2 "Silver Island"
+adb shell am force-stop tv.indi.player.preview
+adb shell wm size 1536x1384
+sleep 1
+kids_grid 19-tall 1536 1384 4 "Silver Castle"
+rm "$work/kids-grid"
 adb logcat -d -s AndroidRuntime:E > evidence/errors.txt
 ! grep -F "Process: tv.indi.player.preview," evidence/errors.txt

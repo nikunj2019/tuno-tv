@@ -44,6 +44,20 @@ SERIES = {
     93: ("ENGLISH SERIES", ["The Lens", "Second Draft", "Coast to Coast"]),
 }
 CATALOG = {"itv": LIVE, "vod": MOVIES, "series": SERIES}
+# Enabled only during the single-group Home grid regression. Eight titles per
+# page force a scoped lookup plus pagination even on the smaller TV viewport.
+KIDS = ("KIDS MOVIES", [f"{a} {b}" for b in ("Kite", "Island", "Castle", "Fox", "Comet", "Pond")
+                        for a in ("Silver", "Misty", "Ruby", "Magic", "Lucky", "Sunny", "Little", "Blue")])
+
+
+def catalog(kind):
+    if kind == "vod" and Path("kids-grid").exists():
+        # Keep the same first All page so it cannot supply the test posters.
+        rows = list(MOVIES.items())
+        return dict(rows[:-2] + [(77, KIDS)] + rows[-2:])
+    return CATALOG[kind]
+
+
 PROGRAMS = ["The Morning Bulletin", "Inside the City", "World Report", "The Press Room",
             "At the Crease", "Matchday Live", "Evening Scorecard", "Innings Break",
             "New Releases", "Studio Stories", "The Directors", "A Night in Mumbai",
@@ -92,7 +106,7 @@ def poster(seed):
 
 def listing(kind, category, term, page, bulk=False):
     entries = []
-    for group, (_, names) in CATALOG[kind].items():
+    for group, (_, names) in catalog(kind).items():
         for index, name in enumerate(names):
             uid = group * 100 + index
             item = dict(id=uid, name=name, category_id=group, cmd=f"{ORIGIN}/media/{uid}")
@@ -100,7 +114,8 @@ def listing(kind, category, term, page, bulk=False):
                 item.update(tv_genre_id=group, number=len(entries)+101,
                             logo=f"{ORIGIN}/poster/{uid % 29}")
             else:
-                item.update(screenshot_uri=f"{ORIGIN}/poster/{uid % 29}", year=2026,
+                seed = 29 + index if group == 77 else uid % 29
+                item.update(screenshot_uri=f"{ORIGIN}/poster/{seed}", year=2026,
                             description="An original fixture for checking the catalog layout.")
                 if kind == "series":
                     item.update(is_series=1, series=[1, 2, 3])
@@ -126,8 +141,9 @@ def listing(kind, category, term, page, bulk=False):
         entries = [e for e in entries if term.casefold() in e["name"].casefold()]
     if bulk:
         return dict(total_items=len(entries), data=entries)
-    start = (page-1)*14
-    return dict(total_items=len(entries), max_page_items=14, data=entries[start:start+14])
+    limit = 8 if kind == "vod" and category == "77" else 14
+    start = (page-1)*limit
+    return dict(total_items=len(entries), max_page_items=limit, data=entries[start:start+limit])
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -170,7 +186,7 @@ class Handler(BaseHTTPRequestHandler):
             data = dict(status=int(Path("reject").exists()))
         elif action in ("get_genres", "get_categories") and kind in CATALOG:
             data = [dict(id=g, title=label, count=len(names), number=n+1)
-                    for n, (g, (label, names)) in enumerate(CATALOG[kind].items())]
+                    for n, (g, (label, names)) in enumerate(catalog(kind).items())]
         elif action == "get_all_channels":
             if not Path("hold-sync").exists() or SCOPED.wait(6):
                 data = listing("itv", "*", "", 1, bulk=True)

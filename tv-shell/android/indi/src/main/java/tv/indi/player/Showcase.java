@@ -74,6 +74,9 @@ abstract class Showcase extends Playback {
         HomePage h=new HomePage(filter,key);current=h;
         redraw=()->displayHome(h.filter,h.focusKey());
         back=()->{
+            if(h.wall!=null&&h.wall.grid.hasFocus()){
+                h.initial.requestFocusFromTouch();return;
+            }
             if(!h.filter.isEmpty()){displayHome("", "filter:"+h.filter);return;}
             if(h.scroll.getScrollY()>d(3)||getCurrentFocus()!=h.first()){
                 h.first().requestFocusFromTouch();h.scroll.smoothScrollTo(0,0);
@@ -138,6 +141,7 @@ abstract class Showcase extends Playback {
         final Map<String,String> families=new HashMap<>();
         final int density=options.density(),inset=28,gutter=9;
         final LinkedHashSet<String> filters=new LinkedHashSet<>();
+        GroupWall wall;
         String filter,restore;
         View tab,initial;
         int contentRows;
@@ -148,12 +152,13 @@ abstract class Showcase extends Playback {
         }
         String focusKey(){
             View active=getCurrentFocus();
+            if(wall!=null&&active==wall.grid)return wall.key();
             for(Map.Entry<String,View> e:targets.entrySet())if(e.getValue()==active)return e.getKey();
             if(active instanceof TextView)return "nav:"+((TextView)active).getText();
             return restore;
         }
         View first(){return initial==null?tab:initial;}
-        void focusTop(){if(!rows.isEmpty()&&!rows.get(0).isEmpty())rows.get(0).get(0).requestFocus();else first().requestFocus();}
+        void focusTop(){if(wall!=null){targets.get("filter:"+filter).requestFocus();return;}if(!rows.isEmpty()&&!rows.get(0).isEmpty())rows.get(0).get(0).requestFocus();else first().requestFocus();}
         void restore(){
             View target=restore==null?null:targets.get(restore);
             if(restore!=null&&restore.startsWith("nav:")){
@@ -167,6 +172,11 @@ abstract class Showcase extends Playback {
                 for(Map.Entry<String,View> e:targets.entrySet())if(e.getKey().endsWith(suffix)){target=e.getValue();break;}
             }
             View v=target!=null?target:first();
+            if(wall!=null&&restore!=null&&restore.startsWith("wall:")){
+                initial.requestFocusFromTouch();
+                scroll.post(()->{if(mark==page){ensure(initial);wall.enter();}});
+                return;
+            }
             v.requestFocusFromTouch();
             scroll.post(()->{if(mark==page&&v.isFocused())ensure(v);});
         }
@@ -177,7 +187,7 @@ abstract class Showcase extends Playback {
                 for(int i=0;i<g.getChildCount();i++)releaseArt(g.getChildAt(i));
             }
         }
-        void dispose(){releaseArt(column);}
+        void dispose(){releaseArt(column);if(wall!=null)releaseArt(wall.grid);}
         void put(FrameLayout host,View child,int x,int y,int w,int h){
             FrameLayout.LayoutParams l=new FrameLayout.LayoutParams(w<0?w:dx(w),h<0?h:d(h));
             l.leftMargin=dx(x);l.topMargin=d(y);host.addView(child,l);
@@ -200,6 +210,27 @@ abstract class Showcase extends Playback {
                 bar.chip("All","");
                 for(String name:Grouping.promote(filters,preferred))bar.chip(name,name);
 
+            }
+            if(!filter.isEmpty()){
+                List<Group> matches=new ArrayList<>();
+                Set<String> kinds=new HashSet<>();
+                for(Group g:groups)if(filter.equals(g.family)){
+                    matches.add(g);kinds.add(g.type);
+                }
+                // A single source needs the whole screen. Keep mixed-language
+                // overviews, but allow related sources of one kind to switch
+                // in place without a second full-size shelf.
+                if(kinds.size()==1){
+                    Group choice=matches.get(0);
+                    if(matches.size()>1){
+                        for(Group g:matches)if(g.key.equals(library.selected.get(filter)))choice=g;
+                        Rail picker=new Rail("",26);
+                        for(Group g:matches)picker.subgroup(g,g==choice);
+                    }
+                    wall=new GroupWall(choice);
+                    wall.request();
+                    return;
+                }
             }
             for(Item i:channels)if(matches(i))visibleLive.add(i);
             for(Item i:library.items(MOVIE))if(matches(i)){
@@ -422,12 +453,299 @@ abstract class Showcase extends Playback {
             }
             if(rail!=null&&more!=null)rail.end(id.equals("sports")?"Sports Mix":"View all",more);
         }
+        /** This is a sibling of the chip strip, never a grid nested inside the Home scroll. */
+        final class GroupWall extends BaseAdapter {
+            final Group group;
+            final LibraryRows.GroupFeed feed;
+            final boolean live;
+            final GridView grid=new GridView(Showcase.this);
+            final TextView status;
+            final int top=41+36*rows.size()+36,gap=9;
+            int columns,cellHeight,capacity,remember,verticalColumn=-1;
+            boolean pendingFocus;
+            GroupWall(Group group){
+                this.group=group;
+                live=LIVE.equals(group.type);
+                feed=library.feed(group);
+                // An already-synced live category needs no new network request.
+                if(live&&!syncing()&&feed.next==1&&!feed.loading){
+                    List<Item> local=new ArrayList<>();
+                    for(Item i:channels)if(group.id.equals(i.categoryId))local.add(i);
+                    if(!local.isEmpty())feed.append(new Page(local,local.size(),false));
+                }
+                scroll.getLayoutParams().height=d(36*rows.size());
+                column.setPadding(0,0,0,0);
+                TextView head=text(group.title,inset,top-32,615,26,19,TEXT,true);
+                head.setLetterSpacing(-.018f);
+                status=text("",643,top-32,289,26,14,SUB,false);
+                status.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+                grid.setPadding(dx(inset),d(3),dx(inset),d(9));
+                grid.setClipToPadding(true);
+                grid.setVerticalScrollBarEnabled(false);
+                grid.setOverScrollMode(View.OVER_SCROLL_NEVER);
+                grid.setStretchMode(GridView.STRETCH_COLUMN_WIDTH);
+                grid.setGravity(Gravity.CENTER_HORIZONTAL);
+                grid.setHorizontalSpacing(dx(gap));
+                grid.setVerticalSpacing(d(gap));
+                grid.setSelector(new android.graphics.drawable.ColorDrawable(Color.TRANSPARENT));
+                grid.setCacheColorHint(Color.TRANSPARENT);
+                grid.setDrawSelectorOnTop(false);
+                sizeGrid();
+                grid.setAdapter(this);
+                grid.setOnItemClickListener((parent,v,pos,id)->activate(pos));
+                grid.setOnKeyListener((v,k,e)->move(k,e));
+                grid.setOnFocusChangeListener((v,f)->grid.post(this::highlight));
+                grid.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
+                    public void onNothingSelected(AdapterView<?> v){}
+                    public void onItemSelected(AdapterView<?> v,View item,int p,long id){
+                        if(grid.hasFocus()&&p>=0&&p<feed.items.size())remember=p;
+                        highlight();
+                    }
+                });
+                grid.setOnScrollListener(new AbsListView.OnScrollListener(){
+                    public void onScrollStateChanged(AbsListView view,int state){}
+                    public void onScroll(AbsListView view,int first,int count,int total){
+                        if(current!=HomePage.this||count==0)return;
+                        if(first+count+columns>=feed.items.size())request();
+                        caption();
+                    }
+                });
+                box(layer,grid,0,top,MATCH,vh()-top);
+                if(restore!=null&&restore.startsWith("wall:")){
+                    for(int k=0;k<feed.items.size();k++)
+                        if(restore.equals("wall:"+feed.items.get(k).key())){remember=k;break;}
+                }
+                initial=targets.get(rows.size()==1?"filter:"+filter:"source:"+group.key);
+                scroll.post(()->{
+                    if(valid()){
+                        reveal(targets.get("filter:"+filter));
+                        if(rows.size()>1)reveal(initial);
+                    }
+                });
+                caption();
+            }
+            void reveal(View chip){
+                HorizontalScrollView bar=(HorizontalScrollView)chip.getParent().getParent();
+                bar.scrollTo(Math.max(0,chip.getLeft()-(bar.getWidth()-chip.getWidth())/2),0);
+            }
+            void sizeGrid(){
+                int cols=live?5-density:8-2*density;
+                // Keep the viewport full at TV, foldable and intermediate sizes.
+                // Size a genuinely small final collection up within readable limits.
+                int height=vh()-top-12;
+                int count=feed.items.size();
+                for(;;){
+                    int width=(960-inset*2+gap)/cols-gap;
+                    int natural=Math.round(width*(live?.555f:1.36f));
+                    int lines=Math.max(1,Math.round((height+gap)/(float)(natural+gap)));
+                    if(!feed.more&&count>0&&cols>(live?2:3)&&(count<cols||count<=(lines-1)*cols)){
+                        cols--;continue;
+                    }
+                    columns=cols;capacity=lines*cols;
+                    cellHeight=Math.min((height+gap)/lines-gap,Math.round(natural*1.14f));
+                    grid.setNumColumns(columns);
+                    return;
+                }
+            }
+            boolean valid(){return current==HomePage.this&&mark==page&&source==portal&&!source.closed&&!isDestroyed();}
+            boolean action(){return feed.failed||feed.paused||(!feed.more&&feed.items.isEmpty());}
+            String key(){
+                int p=grid.getSelectedItemPosition();
+                return p>=0&&p<feed.items.size()?"wall:"+feed.items.get(p).key():"filter:"+filter;
+            }
+            void caption(){
+                int n=feed.items.size();
+                String info;
+                if(feed.failed)info="Couldn’t load  ·  Retry below";
+                else if(feed.paused)info="Check the next page below";
+                else if(n==0)info=feed.more?"Loading…":"No titles available";
+                else{
+                    int last=Math.min(n,grid.getLastVisiblePosition()+1);
+                    int first=Math.max(1,grid.getFirstVisiblePosition()+1);
+                    String range=last>=first?Browse.number(first)+"–"+Browse.number(last)+"  /  ":"";
+                    info=feed.total>0?range+Browse.number(feed.total):Browse.number(n)+" loaded";
+                }
+                if(!info.contentEquals(status.getText()))status.setText(info);
+            }
+            void request(){
+                if(!valid()||feed.loading||!feed.more||action())return;
+                int end=Math.max(capacity,grid.getLastVisiblePosition()+1);
+                if(feed.items.size()>end+columns)return;
+                feed.loading=true;
+                int n=feed.next;
+                pool.execute(()->{
+                    Page delivered=null;
+                    try{delivered=source.listing(group.type,group.id,"",n);}catch(Exception ignored){}
+                    Page result=delivered;
+                    ui.post(()->{
+                        feed.loading=false;
+                        if(source.closed||portal!=source||isDestroyed())return;
+                        if(result==null)feed.failed=true;
+                        else feed.append(result);
+                        HomePage h=current;
+                        if(h!=null&&h.wall!=null&&h.wall.feed==feed)h.wall.update();
+                    });
+                });
+            }
+            void update(){
+                if(!valid())return;
+                if(!feed.more&&feed.items.size()<capacity)sizeGrid();
+                notifyDataSetChanged();caption();
+                grid.post(()->{
+                    if(!valid())return;
+                    if(pendingFocus)enter();
+                    highlight();caption();request();
+                });
+            }
+            void enter(){
+                if(feed.items.isEmpty()&&!action()){pendingFocus=true;return;}
+                pendingFocus=false;
+                int n=Math.min(remember,Math.max(0,feed.items.size()-1));
+                grid.requestFocusFromTouch();grid.setSelection(n);
+                grid.post(this::highlight);
+            }
+            void highlight(){
+                if(!valid())return;
+                int active=grid.isFocused()?grid.getSelectedItemPosition():-1;
+                for(int j=0;j<grid.getChildCount();j++){
+                    View child=grid.getChildAt(j);
+                    if(child instanceof Cover)((Cover)child).mark(grid.getFirstVisiblePosition()+j==active);
+                }
+                caption();
+            }
+            boolean move(int key,KeyEvent event){
+                if(key<19||key>22)return false;
+                if(event.getAction()!=KeyEvent.ACTION_DOWN)return true;
+                int p=Math.max(0,grid.getSelectedItemPosition());
+                if(key==19&&p<columns){initial.requestFocus();return true;}
+                if(key==21||key==22){
+                    verticalColumn=-1;
+                    if(key==22&&p+1>=feed.items.size()&&!action()){request();return true;}
+                    if(key==21&&p%columns==0||key==22&&(p%columns==columns-1||p+1>=getCount()))return true;
+                }else{
+                    if(verticalColumn<0)verticalColumn=p%columns;
+                    int row=(p/columns+(key==19?-1:1))*columns;
+                    int selectable=feed.items.size()+(action()?1:0);
+                    if(row>=selectable){request();return true;}
+                    int wanted=Math.min(selectable-1,row+verticalColumn);
+                    if(wanted>=feed.items.size()&&!action()){request();return true;}
+                    // GridView handles ordinary row changes and scrolls by one
+                    // line. A short last row keeps the preferred column.
+                    if(wanted%columns!=p%columns){grid.setSelection(wanted);return true;}
+                }
+                return false;
+            }
+            void activate(int pos){
+                if(pos>=feed.items.size()){
+                    if(feed.failed||feed.paused){
+                        feed.failed=feed.paused=false;feed.skipCount=0;pendingFocus=feed.items.isEmpty();
+                        notifyDataSetChanged();request();caption();
+                    }else if(!feed.more)displayHome("","filter:"+filter);
+                    return;
+                }
+                Item item=feed.items.get(pos);
+                if(!valid()||!source.allowed(item))return;
+                String chosen=filter,key="wall:"+item.key();
+                Runnable parent=()->displayHome(chosen,key);
+                if(live)playFromHome(item,parent);else details(item,parent);
+            }
+            @Override public int getCount(){
+                int n=feed.items.size();
+                return action()?n+1:feed.more?Math.max(n,capacity):n;
+            }
+            @Override public boolean areAllItemsEnabled(){return false;}
+            @Override public boolean isEnabled(int p){return p<feed.items.size()||action();}
+            @Override public Item getItem(int p){return p<feed.items.size()?feed.items.get(p):null;}
+            @Override public long getItemId(int p){return p;}
+            @Override public View getView(int p,View recycled,ViewGroup parent){
+                Cover v=recycled instanceof Cover?(Cover)recycled:new Cover();
+                v.bind(getItem(p));v.mark(grid.hasFocus()&&grid.getSelectedItemPosition()==p);
+                return v;
+            }
+            final class Cover extends FrameLayout {
+                final ImageView picture=new ImageView(Showcase.this);
+                final TextView name=label("",live?15:13,Color.WHITE,true);
+                final TextView sub=label("",12,0xffdedee2,false);
+                final TextView number=label("",12,Color.WHITE,true);
+                final TextView monogram=label("",live?26:16,0x74ffffff,true);
+                final View shade=new View(Showcase.this);
+                final GradientDrawable border=shape(0,7,Color.WHITE);
+                Item bound;
+                Cover(){
+                    super(Showcase.this);
+                    setLayoutParams(new AbsListView.LayoutParams(MATCH,d(cellHeight)));
+                    setClipToOutline(true);
+                    addView(monogram,MATCH,MATCH);monogram.setGravity(Gravity.CENTER);
+                    monogram.setPadding(d(7),0,d(7),d(18));monogram.setSingleLine(false);monogram.setMaxLines(3);
+                    addView(picture,MATCH,MATCH);
+                    shade.setBackground(new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                        new int[]{0,0,0,0x45050508,0xfa08080c}));
+                    addView(shade,MATCH,MATCH);
+                    name.setShadowLayer(d(3),0,0,Color.BLACK);
+                    number.setShadowLayer(d(3),0,0,Color.BLACK);
+                    number.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+                    place(name,Gravity.BOTTOM,live?20:4,21);
+                    place(sub,Gravity.BOTTOM,3,17);
+                    place(number,Gravity.TOP,4,18);
+                }
+                void place(TextView v,int gravity,int offset,int height){
+                    FrameLayout.LayoutParams p=new FrameLayout.LayoutParams(MATCH,d(height),gravity);
+                    p.setMargins(d(8),gravity==Gravity.TOP?d(offset):0,d(8),gravity==Gravity.BOTTOM?d(offset):0);
+                    addView(v,p);
+                }
+                void bind(Item item){
+                    getLayoutParams().height=d(cellHeight);
+                    if(bound==item&&item!=null)return;
+                    bound=item;
+                    Glide.with(Showcase.this).clear(picture);picture.setImageDrawable(null);
+                    int color=item==null?0xff23232a:TINT[(item.id.hashCode()&0x7fffffff)%TINT.length];
+                    GradientDrawable bg=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{color,0xff14141c});
+                    bg.setCornerRadius(d(7));setBackground(bg);
+                    shade.setVisibility(item==null?INVISIBLE:VISIBLE);
+                    number.setText("");sub.setText("");name.setText("");
+                    if(item==null){
+                        String label=feed.failed?"Retry":feed.paused?"Load more":!feed.more?"All groups":"";
+                        setContentDescription(label);monogram.setText(label);monogram.setTextColor(MINT);
+                        return;
+                    }
+                    setContentDescription(item.name+"   "+group.title);
+                    name.setText(item.name);
+                    monogram.setTextColor(0x80ffffff);
+                    monogram.setText(live?Browse.initials(item.name):item.name);
+                    if(live){
+                        number.setText((starred(item)?"★  ":"")+item.num);
+                        sub.setText(item.now.isEmpty()?group.title:item.now);
+                    }
+                    if(!item.art.isEmpty()){
+                        boolean logo=live&&Portal.first(item.data,"cover","screenshot_uri","poster_url").isEmpty();
+                        int pad=logo?d(20):0;picture.setPadding(pad,pad,pad,logo?d(35):0);
+                        if(logo){monogram.setText("");Glide.with(Showcase.this).load(item.art).fitCenter().into(picture);}
+                        else Glide.with(Showcase.this).load(item.art).centerCrop().into(picture);
+                    }
+                }
+                void mark(boolean active){
+                    setForeground(active?border:null);
+                    setSelected(active);
+                    if(active&&live&&bound!=null){
+                        Item item=bound;
+                        ui.postDelayed(()->{
+                            if(!valid()||!grid.hasFocus()||bound!=item||grid.getSelectedItem()!=item)return;
+                            if(!item.guideFresh()&&requested.add(item.key()))epg(item,()->{
+                                requested.remove(item.key());
+                                if(valid()&&bound==item&&!item.now.isEmpty())sub.setText(item.now);
+                            });
+                        },250);
+                    }
+                }
+            }
+        }
         void ensure(View v){
             if(v.getParent()==null||!(v.getParent().getParent() instanceof HorizontalScrollView))return;
             HorizontalScrollView carousel=(HorizontalScrollView)v.getParent().getParent();
             int left=v.getLeft()-dx(inset),right=v.getRight()+dx(inset);
             if(left<carousel.getScrollX())carousel.smoothScrollTo(Math.max(0,left),0);
             else if(right>carousel.getScrollX()+carousel.getWidth())carousel.smoothScrollTo(right-carousel.getWidth(),0);
+            if(wall!=null)return;
             int top=carousel.getTop()-d(27),bottom=carousel.getBottom()+d(3);
             if(top<scroll.getScrollY())scroll.smoothScrollTo(0,Math.max(0,top));
             else if(bottom>scroll.getScrollY()+scroll.getHeight())scroll.smoothScrollTo(0,bottom-scroll.getHeight());
@@ -437,6 +755,14 @@ abstract class Showcase extends Playback {
             v.setOnKeyListener((view,key,event)->{
                 if(key<19||key>22)return false;
                 if(event.getAction()!=KeyEvent.ACTION_DOWN)return true;
+                if(wall!=null&&row==rows.size()-1){
+                    wall.pendingFocus=false;
+                    if(key==20){wall.enter();return true;}
+                }
+                if(wall!=null&&rows.size()==2){
+                    if(row==0&&key==20){initial.requestFocus();return true;}
+                    if(row==1&&key==19){targets.get("filter:"+filter).requestFocus();return true;}
+                }
                 if(key==19&&row==0){tab.requestFocus();return true;}
                 int next=row+(key==19?-1:key==20?1:0);
                 int pos=col+(key==21?-1:key==22?1:0);
@@ -478,6 +804,15 @@ abstract class Showcase extends Playback {
                 strip.setPadding(dx(inset),d(4),dx(inset),d(6));strip.setClipChildren(false);
                 strip.setClipToPadding(false);
                 carousel.addView(strip,WRAP,MATCH);column.addView(carousel,MATCH,d(h+10));
+            }
+            void subgroup(Group g,boolean selected){
+                int w=Math.min(280,Math.max(60,(int)(label(g.title,13,TEXT,true).getPaint().measureText(g.title)/scale)+24));
+                FrameLayout tile=tile(w,0xff24242b,"source:"+g.key,()->{
+                    library.selected.put(filter,g.key);
+                    displayHome(filter,"source:"+g.key);
+                });
+                TextView t=write(tile,g.title,7,0,w-14,h,13,selected?MINT:SUB,true);
+                t.setGravity(Gravity.CENTER);
             }
             void chip(String title,String value){
                 int w=Math.min(225,Math.max(44,(int)(label(title,14,TEXT,true).getPaint().measureText(title)/scale)+24));

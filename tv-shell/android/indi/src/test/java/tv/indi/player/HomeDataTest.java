@@ -210,4 +210,81 @@ public class HomeDataTest {
         assertEquals(1,found.size());assertTrue(found.get(0).key().equals(fresh.key()));
         assertEquals(5,server.getRequestCount());
     }
+
+    private LibraryRows.Group kids()throws Exception{
+        start();
+        send("{'js':[]}");send("{'js':[{'id':1}]}");portal.connect();
+        send("{'js':[{'id':5,'title':'KIDS MOVIES'},{'id':6,'title':'Other'}]}");
+        return new LibraryRows.Group(MOVIE,"5",portal.categories(MOVIE).get("5"));
+    }
+
+    @Test public void scopedFeedLoadsMultiplePagesAndCachesWithinSession()throws Exception{
+        LibraryRows.Group group=kids();
+        LibraryRows library=new LibraryRows(portal);
+        LibraryRows.GroupFeed feed=library.feed(group);
+        assertEquals(1,feed.next);assertTrue(feed.more);assertFalse(feed.paused);
+        for(int page=1;page<=3;page++){
+            StringJoiner rows=new StringJoiner(",");
+            for(int id=(page-1)*14+1;id<=Math.min(35,page*14);id++)
+                rows.add("{'id':"+id+",'name':'Film "+id+"','category_id':5}");
+            send("{'js':{'total_items':35,'max_page_items':14,'data':["+rows+"]}}");
+            feed.append(portal.listing(group.type,group.id,"",feed.next));
+            assertEquals(Math.min(35,page*14),feed.items.size());
+            assertEquals(page<3,feed.more);
+        }
+        for(int i=0;i<35;i++)assertEquals(""+(i+1),feed.items.get(i).id);
+        assertSame(feed,library.feed(new LibraryRows.Group(MOVIE,"5","KIDS MOVIES")));
+        assertNotSame(feed,library.feed(new LibraryRows.Group(SERIES,"5","KIDS MOVIES")));
+        assertNotSame(feed,library.feed(new LibraryRows.Group(MOVIE,"6","Other")));
+        assertNotSame(feed,new LibraryRows(portal).feed(group));
+        assertEquals(6,server.getRequestCount());
+        server.takeRequest();server.takeRequest();server.takeRequest();
+        for(int page=1;page<=3;page++){
+            okhttp3.HttpUrl url=server.takeRequest().getRequestUrl();
+            assertEquals("5",url.queryParameter("category"));
+            assertEquals(""+page,url.queryParameter("p"));
+        }
+    }
+
+    @Test public void scopedFeedRejectsWrongGroupTypeAdultAndLockedRowsBeforeDeduplication()throws Exception{
+        LibraryRows.Group group=kids();
+        send("{'js':[{'id':5,'title':'Allowed series'}]}");portal.categories(SERIES);
+        LibraryRows.GroupFeed feed=new LibraryRows.GroupFeed(portal,group);
+        Item locked=title(MOVIE,"7","5","Locked");locked.data.put("locked",true);
+        Item adult=title(MOVIE,"8","5","Adults only");
+        assertTrue(portal.allowed(adult));assertTrue(Portal.adult(adult));
+        assertFalse(portal.allowed(locked));
+        feed.append(new Page(Arrays.asList(title(MOVIE,"2","6","Other"),
+            title(SERIES,"1","5","Other type"),adult,locked,
+            title(MOVIE,"2","5","First"),title(MOVIE,"1","5","Second")),20,true));
+        feed.append(new Page(Arrays.asList(title(MOVIE,"1","5","Duplicate"),
+            title(MOVIE,"3","5","Third")),20,false));
+        assertEquals(3,feed.items.size());assertFalse(feed.more);
+        assertEquals("First",feed.items.get(0).name);
+        assertEquals("Second",feed.items.get(1).name);
+        assertEquals("Third",feed.items.get(2).name);
+    }
+
+    @Test public void repeatedPageStopsEvenIfProviderClaimsMore()throws Exception{
+        LibraryRows.Group group=kids();
+        LibraryRows.GroupFeed feed=new LibraryRows.GroupFeed(portal,group);
+        for(int i=0;i<2;i++){
+            send("{'js':{'total_items':100,'max_page_items':2,'data':[{'id':1},{'id':2}]}}");
+            feed.append(portal.listing(group.type,group.id,"",feed.next));
+            assertEquals(2,feed.items.size());assertEquals(i==0,feed.more);
+        }
+    }
+
+    @Test public void threeConsecutiveFilteredPagesPauseUntilManualResume()throws Exception{
+        LibraryRows.Group group=kids();
+        LibraryRows.GroupFeed feed=new LibraryRows.GroupFeed(portal,group);
+        Page empty=new Page(Collections.emptyList(),100,true);
+        feed.append(empty);feed.append(empty);assertFalse(feed.paused);
+        feed.append(new Page(Collections.singletonList(title(MOVIE,"1","5","First")),100,true));
+        feed.append(empty);feed.append(empty);assertFalse(feed.paused);
+        feed.append(empty);assertTrue(feed.paused);assertTrue(feed.more);assertEquals(7,feed.next);
+        feed.paused=false;
+        feed.append(new Page(Collections.singletonList(title(MOVIE,"2","5","Second")),100,false));
+        assertEquals(2,feed.items.size());assertFalse(feed.more);assertFalse(feed.paused);
+    }
 }

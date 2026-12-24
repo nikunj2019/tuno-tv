@@ -5,6 +5,7 @@ import static tv.indi.player.Portal.*;
 
 /** A connection owns all cached entries. No provider data crosses account switches. */
 final class LibraryRows {
+    final Map<String,String> selected=new HashMap<>();
     final Portal source;
     final Map<String,Map<String,String>> groups=new LinkedHashMap<>();
     final Map<String,List<Item>> first=new HashMap<>();
@@ -67,6 +68,49 @@ final class LibraryRows {
         Group(String type,String id,String title){
             this.type=type;this.id=id;this.title=title;
             family=Grouping.family(title);key=groupKey(type,id);
+        }
+    }
+    // UI-thread state, owned by one portal session. The All preview is never a
+    // source of data for a selected group, even when one preview ID matches.
+    private final Map<String,GroupFeed> feeds=new LinkedHashMap<String,GroupFeed>(8,.75f,true){
+        @Override protected boolean removeEldestEntry(Map.Entry<String,GroupFeed> e){
+            return size()>5;
+        }
+    };
+    GroupFeed feed(Group group){
+        GroupFeed feed=feeds.get(group.key);
+        if(feed==null){feed=new GroupFeed(source,group);feeds.put(group.key,feed);}
+        return feed;
+    }
+    static final class GroupFeed {
+        final Portal source;
+        final Group group;
+        final List<Item> items=new ArrayList<>();
+        private final Set<String> seen=new HashSet<>();
+        private List<String> lastPage=Collections.emptyList();
+        int next=1,total=-1,skipCount;
+        boolean more=true,paused,loading,failed,filtered;
+        GroupFeed(Portal source,Group group){this.source=source;this.group=group;}
+        void append(Page page){
+            if(source.closed||!more)return;
+            int before=items.size();
+            List<String> keys=new ArrayList<>();
+            for(Item item:page.items){
+                keys.add(item.key());
+                if(!group.type.equals(item.type)||!group.id.equals(item.categoryId)
+                        ||adult(item)||!source.allowed(item)){filtered=true;continue;}
+                if(seen.add(item.key()))items.add(item);
+            }
+            // A server ignoring "p" must not cause an endless fetch loop.
+            boolean repeated=!keys.isEmpty()&&keys.equals(lastPage);
+            lastPage=keys;
+            next++;
+            more=page.hasMore&&!repeated;
+            skipCount=items.size()==before?skipCount+1:0;
+            paused=more&&skipCount>=3;
+            if(!more)total=items.size();
+            else if(filtered||page.total<items.size())total=-1;
+            else total=page.total;
         }
     }
     List<Group> all(Set<String> pinned){
