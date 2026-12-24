@@ -31,29 +31,45 @@ public final class MainActivity extends Playback {
         if(pending!=null)pending.close();pending=null;
     }
     @Override protected void onDestroy(){cancel();super.onDestroy();}
+    JSONObject defaults(){
+        if(!pref.getBoolean("useDefaults",true))return new JSONObject();
+        try(java.io.InputStream stream=getAssets().open("portal.json");
+            java.io.BufferedReader input=new java.io.BufferedReader(new java.io.InputStreamReader(stream,"UTF-8"))){
+            return new JSONObject(input.readLine());
+        }catch(Exception e){return new JSONObject();}
+    }
     void setup(String message){
         cancel();screen(channels.isEmpty()?this::finish:this::home,true);
         text("STALKER   /   MINISTRA",40,84,460,25,14,MINT,true);
         text("Connect your portal",38,115,540,56,39,TEXT,true);
         text("Use the details provided with your subscription.",40,173,550,28,16,SUB,false);
-        EditText url=input("Portal URL   •   https://example.com/c/",pref.getString("url",""),40,218,458);
+        JSONObject preset=defaults();
+        EditText url=input("Portal URL   •   https://example.com/c/",pref.getString("url",preset.optString("url")),40,218,458);
         url.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
-        EditText mac=input("Registered MAC address",pref.getString("mac",""),40,278,458);
+        EditText mac=input("Registered MAC address",pref.getString("mac",preset.optString("mac")),40,278,458);
         EditText sn=input("Serial number   (optional)",pref.getString("sn",""),40,338,458);
-        button("Connect",40,405,224,47,()->{
+        TextView connectButton=button("Connect",40,405,224,47,()->{
             String address=url.getText().toString().trim();
             String id=mac.getText().toString().trim(),s=sn.getText().toString().trim();
             pref.edit().putString("draftUrl",address).putString("draftMac",id).putString("draftSn",s).apply();
             connect(address,id,s,false);
         });
         button("Try demo",278,405,220,47,this::demoMode);
+        if(preset.has("mac")){
+            mac.setTransformationMethod(android.text.method.PasswordTransformationMethod.getInstance());
+            mac.setOnFocusChangeListener((v,f)->{
+                mac.setTransformationMethod(f?null:android.text.method.PasswordTransformationMethod.getInstance());
+                mac.setBackground(shape(CARD,9,f?MINT:0));
+            });
+        }
         if(!message.isEmpty()){
             url.setText(pref.getString("draftUrl",url.getText().toString()));
             mac.setText(pref.getString("draftMac",mac.getText().toString()));
             sn.setText(pref.getString("draftSn",sn.getText().toString()));
         }
         TextView note=text(message.isEmpty()?"Saved on this device only. Use HTTPS when available.":message,40,460,810,58,15,message.isEmpty()?SUB:0xffffc585,false);
-        note.setSingleLine(false);url.requestFocus();
+        note.setSingleLine(false);if(!url.getText().toString().isEmpty()&&!mac.getText().toString().isEmpty())connectButton.requestFocus();
+        else url.requestFocus();
     }
     void connect(String address,String id,String serial,boolean startup){
         cancel();
@@ -111,7 +127,11 @@ public final class MainActivity extends Playback {
     }
     void home(){
         release();selecting=false;screen(this::finish,true);
-        fade(0,INK,0,225,MATCH,255,true);
+        if(demo){
+            ImageView cover=(ImageView)layer.getChildAt(0);
+            cover.setImageResource(R.drawable.cricket);
+        }
+        fade(0,INK,0,191,MATCH,217,true);
         button("Search",200,18,96,37,()->search(this::home));
         button("Live TV",307,18,94,37,this::switcher);
         button("Guide",412,18,87,37,()->guideList());
@@ -120,34 +140,33 @@ public final class MainActivity extends Playback {
         button("Settings",714,18,96,37,this::settings);
         Item hero=last()==null?channels.get(0):last();
         text((demo?"OFFLINE DEMO":"LIVE TV")+"     /     "+hero.group.toUpperCase(Locale.ROOT),40,113,660,28,15,MINT,true);
-        text(hero.now.isEmpty()?hero.name:hero.now,38,144,700,68,44,TEXT,true);
-        text(hero.num+"    •    "+hero.name+(demo?"    •    Sample listings":""),41,218,650,30,18,SUB,false);
-        button("▶   Watch",40,268,150,47,()->play(hero,"")).requestFocus();
-        button("▦   Sports Mix",203,268,167,47,this::mixer);
-        button("★   Favorites",383,268,153,47,()->{group="Favorites";switcher();});
-        text("On now",39,350,500,38,23,TEXT,true);
-        List<Item> top=new ArrayList<>();for(Item i:channels)if(starred(i)&&top.size()<5)top.add(i);
-        for(Item i:channels){if(top.size()==5)break;if(!top.contains(i))top.add(i);}
+        text(hero.now.isEmpty()?hero.name:hero.now,38,139,620,63,39,TEXT,true);
+        text(hero.num+"    •    "+hero.name+(demo?"    •    Sample listings":""),41,202,650,30,18,SUB,false);
+        button("▶   Watch",40,249,150,47,()->play(hero,"")).requestFocus();
+        button("▦   Sports Mix",203,249,167,47,this::mixer);
+        button("★   Favorites",383,249,153,47,()->{group="Favorites";switcher();});
+        text("On now",39,307,500,38,23,TEXT,true);
+        List<Item> top=new ArrayList<>();for(Item i:channels)if(starred(i)&&top.size()<4)top.add(i);
+        for(Item i:channels){if(top.size()==4)break;if(!top.contains(i))top.add(i);}
         for(int n=0;n<top.size();n++){
-            Item i=top.get(n);int x=40+178*n;
-            TextView card=button(i.name+"\n"+(i.now.isEmpty()?i.group:i.now),x,397,168,75,()->play(i,""));
-            card.setSingleLine(false);card.setMaxLines(2);card.setGravity(Gravity.START|Gravity.CENTER_VERTICAL);
-            card.setPadding(d(12),0,d(12),0);
-            if(!i.art.isEmpty())loadIcon(card,i.art);
-            if(!demo)epg(i,()->card.setText(i.name+"\n"+(i.now.isEmpty()?i.group:i.now)));
-        }
-        hint(demo?"Demo titles use the same silent test clip.   •   Settings to connect a portal":"Hold OK   Search       •       Menu on a channel   Favorite       •       Back   Exit");
-    }
-    void loadIcon(TextView card,String path){
-        if(!path.startsWith("http"))return;
-        com.bumptech.glide.Glide.with(this).asBitmap().load(path).fitCenter().into(
-            new com.bumptech.glide.request.target.CustomTarget<Bitmap>(d(30),d(26)){
-                public void onResourceReady(Bitmap bmp,com.bumptech.glide.request.transition.Transition<? super Bitmap> t){
-                    BitmapDrawable ic=new BitmapDrawable(getResources(),bmp);ic.setBounds(0,0,d(27),d(24));
-                    card.setCompoundDrawables(ic,null,null,null);card.setCompoundDrawablePadding(d(7));
-                }
-                public void onLoadCleared(Drawable x){card.setCompoundDrawables(null,null,null,null);}
+            Item i=top.get(n);int x=40+223*n;
+            ImageView cover=new ImageView(this);
+            cover.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            cover.setBackground(shape(CARD,9,0));cover.setClipToOutline(true);
+            box(layer,cover,x,354,210,111);
+            if(demo)com.bumptech.glide.Glide.with(this).load(clip(i)).centerCrop().into(cover);
+            else if(i.art.startsWith("http"))com.bumptech.glide.Glide.with(this).load(i.art).fitCenter().into(cover);
+            else cover.setImageResource(R.drawable.hills);
+            fade(0,0xfa08101b,x,385,210,81,true);
+            TextView card=button(i.name,x,354,210,112,()->play(i,""));
+            card.setGravity(Gravity.START|Gravity.BOTTOM);card.setPadding(d(11),0,d(10),d(11));
+            card.setBackground(shape(0,10,0));card.setTextColor(TEXT);
+            card.setOnFocusChangeListener((v,f)->{
+                card.setBackground(shape(0,10,f?MINT:0));card.setTextColor(f?MINT:TEXT);
             });
+            if(!demo)epg(i,()->card.setText(i.now.isEmpty()?i.name:i.now));
+        }
+        hint(demo?"Silent sample clips    •    Try Sports Mix for up to four screens    •    Settings to connect":"Hold OK   Search       •       Menu on a channel   Favorite       •       Back   Exit");
     }
     void settings(){
         screen(this::home,true);
@@ -159,7 +178,7 @@ public final class MainActivity extends Playback {
             screen(this::settings,true);text("Clear all local settings and favorites?",40,174,820,52,30,TEXT,true);
             button("Cancel",40,255,160,45,this::settings).requestFocus();
             button("Clear data",221,255,160,45,()->{
-                if(portal!=null)portal.close();portal=null;channels.clear();chosen.clear();pref.edit().clear().apply();setup("");
+                if(portal!=null)portal.close();portal=null;channels.clear();chosen.clear();pref.edit().clear().putBoolean("useDefaults",false).apply();setup("");
             });
         });
         button("About Indi TV",40,392,392,45,()->{

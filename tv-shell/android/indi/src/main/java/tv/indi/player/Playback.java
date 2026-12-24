@@ -32,6 +32,15 @@ abstract class Playback extends Tv {
     static boolean same(HttpUrl a,HttpUrl b){
         return a!=null&&b!=null&&a.host().equals(b.host())&&a.port()==b.port()&&a.scheme().equals(b.scheme());
     }
+    int clip(Item i){
+        switch(i.id){
+            case "301":return R.raw.sport0;
+            case "302":return R.raw.sport1;
+            case "303":return R.raw.sport2;
+            case "304":return R.raw.sport3;
+            default:return R.raw.demo;
+        }
+    }
     class Pane {
         final Item item;
         final String ep;
@@ -67,7 +76,7 @@ abstract class Playback extends Tv {
             failed=false;error.setText("Opening  •  "+item.name);
             pool.execute(()->{
                 try{
-                    String url=source==null?"android.resource://"+getPackageName()+"/"+R.raw.demo:source.resolve(item,ep);
+                    String url=source==null?"android.resource://"+getPackageName()+"/"+clip(item):source.resolve(item,ep);
                     ui.post(()->{if(seq==version&&front)prepare(seq,url);});
                 }catch(Exception e){ui.post(()->{if(seq==version)failure();});}
             });

@@ -23,17 +23,28 @@ jobs:
         run: |
           bash gradlew :backend:check
           if [ -f indi/build.gradle ]; then
-            bash gradlew -p indi testDebugUnitTest assembleDebug
+            bash gradlew -p indi testDebugUnitTest assembleDebug assembleRelease
             cp indi/build/outputs/apk/debug/indi-debug.apk Indi-TV.apk
             "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Indi-TV.apk
             "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging Indi-TV.apk | head -30
             sha256sum Indi-TV.apk
+            mkdir -p unsigned
+            cp indi/build/outputs/apk/release/indi-release-unsigned.apk unsigned/
+            cp "$ANDROID_HOME/build-tools/35.0.0/lib/apksigner.jar" unsigned/
+            cp "$ANDROID_HOME/build-tools/35.0.0/NOTICE.txt" unsigned/ || true
+            sha256sum unsigned/*
           fi
       - uses: actions/upload-artifact@v4
         if: hashFiles('tv-shell/android/Indi-TV.apk') != ''
         with:
           name: Indi-TV
           path: tv-shell/android/Indi-TV.apk
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Local-signing
+          retention-days: 1
+          path: tv-shell/android/unsigned/
           if-no-files-found: error
   smoke:
     needs: build
@@ -53,8 +64,14 @@ jobs:
           sdkmanager "system-images;android-30;default;x86_64" "emulator" >/dev/null
           echo no | avdmanager create avd -n indi -k "system-images;android-30;default;x86_64" --force
           sudo chown "$(id -un)" /dev/kvm
-          emulator -avd indi -no-window -gpu swiftshader_indirect -noaudio -no-snapshot -no-boot-anim -memory 2500 > emulator.log 2>&1 &
-          timeout 200 adb wait-for-device
+          emulator -avd indi -no-window -gpu swiftshader -no-audio -no-metrics -partition-size 2048 -no-snapshot -no-boot-anim -memory 2500 > emulator.log 2>&1 &
+          emu=$!
+          for j in {1..40}; do
+            kill -0 "$emu" || { tail -45 emulator.log; exit 1; }
+            if adb devices | grep -q emulator; then break; fi
+            sleep 2
+          done
+          timeout 80 adb wait-for-device
           for i in {1..80}; do
             if adb shell getprop sys.boot_completed | grep -q 1; then break; fi
             sleep 2
