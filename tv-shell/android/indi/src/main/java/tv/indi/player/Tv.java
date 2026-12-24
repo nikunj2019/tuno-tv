@@ -100,9 +100,9 @@ abstract class Tv extends Activity {
     void art(String url,int x,int y,int w,int h){
         ImageView image=new ImageView(this);image.setScaleType(ImageView.ScaleType.CENTER_CROP);
         box(layer,image,x,y,w,h);
-        image.setImageResource(R.drawable.hills);
+        image.setImageResource(R.drawable.cinema);
         if(url.startsWith("https://")||url.startsWith("http://"))
-            Glide.with(this).load(url).placeholder(R.drawable.hills).error(R.drawable.hills).centerCrop().into(image);
+            Glide.with(this).load(url).placeholder(shape(0xff1a2b40,12,0)).error(shape(0xff1a2b40,12,0)).centerCrop().into(image);
     }
     void fade(int start,int end,int x,int y,int w,int h,boolean down){
         View v=new View(this);v.setBackground(new GradientDrawable(down?GradientDrawable.Orientation.TOP_BOTTOM:GradientDrawable.Orientation.LEFT_RIGHT,new int[]{start,end}));
@@ -115,7 +115,7 @@ abstract class Tv extends Activity {
     }
     void screen(Runnable onBack,boolean hills){
         clear(onBack);layer.setBackgroundColor(INK);
-        if(hills){art("",0,0,MATCH,MATCH);fade(0xdd040b16,0x14050912,0,0,MATCH,MATCH,false);}
+        if(hills){art("",0,0,MATCH,MATCH);fade(0xf5050c17,0x21050912,0,0,MATCH,MATCH,false);}
         ImageView brand=new ImageView(this);brand.setImageResource(R.drawable.indi);
         box(layer,brand,30,17,38,38);
         text("Indi TV",71,14,115,43,25,TEXT,true);

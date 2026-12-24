@@ -125,6 +125,9 @@ def listing(kind, category, term, page, bulk=False):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path=="/bars.mp4":
+            self.reply((Path(__file__).parent/"test-media"/"bars.mp4").read_bytes(),"video/mp4")
+            return
         if url.path.startswith("/poster/"):
             self.reply(poster(int(url.path.split("/")[-1])), "image/png")
             return
@@ -157,6 +160,8 @@ class Handler(BaseHTTPRequestHandler):
             if not category or category == "*":
                 category = q.get("category", "*")
             data = listing(kind, category, q.get("search", ""), max(1, int(q.get("p", "1"))))
+        elif action == "create_link":
+            data = dict(cmd=f"{ORIGIN}/bars.mp4")
         elif action == "get_short_epg":
             idx = int(q["ch_id"]) % len(PROGRAMS)
             slot = int(time()) // 1800 * 1800

@@ -197,7 +197,7 @@ abstract class Playback extends Tv {
             p.badge.setText((small&&active?"◉   ":"")+p.item.name);
             p.badge.setBackground(shape(active?MINT:CARD,7,0));p.badge.setTextColor(active?INK:TEXT);
             FrameLayout.LayoutParams badge=(FrameLayout.LayoutParams)p.badge.getLayoutParams();
-            badge.gravity=Gravity.START|(small?Gravity.TOP:Gravity.BOTTOM);
+            badge.gravity=Gravity.START|Gravity.TOP;
             badge.leftMargin=d(small?12:20);badge.topMargin=d(12);badge.bottomMargin=d(18);
             p.badge.setLayoutParams(badge);p.badge.setVisibility(View.VISIBLE);
         }
@@ -205,7 +205,7 @@ abstract class Playback extends Tv {
         final int mark=page;
         String actions=multi?"Arrows   Audio      OK   "+(expanded?"Grid":"Expand")+"      Menu   Layout":
             selected.item.live()?"OK   Channels      Hold OK   Search      →   Guide":"OK   "+(selected.paused?"Play":"Pause")+"      ←  →   Seek      Back   Close";
-        int x=small?225:341,w=small?510:462,y=vh()-52;
+        int x=small?225:341,w=small?510:462,y=vh()>635?vh()-52:small?vh()/2-18:12;
         TextView t=text(actions,x,y,w,36,14,TEXT,true);
         t.setGravity(Gravity.CENTER);t.setBackground(shape(0xe60b1421,10,0));
         TextView fit=small?null:button(videoZoom()?"Fill (crop)":"Fit",816,y,122,36,()->{

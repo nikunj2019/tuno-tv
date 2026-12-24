@@ -118,7 +118,17 @@ snapshot 07-movies "Hindi Movies" "Latest"
 tap 07-movies "Hindi Movies"
 snapshot 08-hindi-movies "Monsoon Road" "Amber Sky"
 test -f "$work/movie-filter-used"
-# Keep four-selection regression coverage without opening any streams.
+tap 08-hindi-movies "Monsoon Road"
+snapshot 08a-detail "Watch now"
+key BACK
+snapshot 08a-return "Hindi Movies" "Amber Sky"
+tap 08a-return "Series"
+snapshot 08a-series "Hindi Series" "Nine Letters"
+tap 08a-series "Guide"
+snapshot 08a-guide "Hindi News" "India News"
+tap 08a-guide "Settings"
+snapshot 08a-settings "Video size"
+# Four independent players on loopback. Keep the private account out of CI.
 launch
 snapshot 08b-home "Live TV" "Sports Mix"
 tap 08b-home "Sports Mix"
@@ -127,6 +137,14 @@ for station in "India News" "Morning Wire" "City Journal" "The Correspondent"; d
   tap 08c-picker "$station"
 done
 snapshot 08d-selected "4 / 4"
+tap 08d-selected "4 / 4"
+sleep 4
+key DPAD_RIGHT
+sleep .5
+adb exec-out screencap -p > evidence/08e-quad.png
+key DPAD_CENTER
+sleep 1
+adb exec-out screencap -p > evidence/08f-expanded.png
 # Recreate at the taller aspect ratio reported on a folding screen.
 adb shell am force-stop tv.indi.player.preview
 adb shell wm size 1536x1384
@@ -141,6 +159,19 @@ snapshot 10-tall-search "Search everything"
 size_check 10-tall-search 1536 1384
 adb shell input text India
 snapshot 11-tall-results "India News"
+# Synthetic 16:9 broadcast test pattern served on loopback only, outside the APK.
+launch
+snapshot 11a-reopen "Watch live"
+tap 11a-reopen "Watch live"
+sleep 5
+adb exec-out screencap -p > evidence/11b-fit.png
+key DPAD_CENTER
+snapshot 11c-preview "Live TV"
+key BACK
+sleep .4
+adb shell input tap 1400 1320
+sleep 4
+adb exec-out screencap -p > evidence/11d-fill.png
 adb shell am force-stop tv.indi.player.preview
 adb shell wm size reset
 sleep 1

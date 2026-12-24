@@ -24,14 +24,16 @@ abstract class Browse extends Showcase {
     Runnable returnTo;
     final Map<String,Integer> counts=new HashMap<>();
     final Map<String,Integer> byGroup=new HashMap<>();
-    int stars;
+    final Set<String> starredIds=new HashSet<>();
+    boolean pausedSync;
+    abstract void retrySync();
     void catalogReset(){
         shelves.clear();counts.clear();byGroup.clear();origin=null;returnTo=null;
-        stars=0;indexed(channels);
+        pausedSync=false;starredIds.clear();indexed(channels);
     }
     void indexed(List<Item> batch){
         for(Item i:batch){
-            if(starred(i))stars++;
+            if(starred(i))starredIds.add(i.key());
             Integer n=byGroup.get(i.categoryId);
             byGroup.put(i.categoryId,n==null?1:n+1);
         }
@@ -168,6 +170,12 @@ abstract class Browse extends Showcase {
         int ticket,mark,step,railStep,cols=1;
         boolean into,loading;
         Item highlight;
+        boolean retryPage;
+        final List<TextView> similar=new ArrayList<>();
+        TextView similarTitle;
+        void message(String value){
+            empty.setText(value);empty.setVisibility(value.isEmpty()?View.GONE:View.VISIBLE);
+        }
         Browser(Shelf s,boolean focus,boolean preview){this.s=s;this.into=focus;this.preview=preview;}
         boolean valid(){return browser==this&&page==mark&&source==portal;}
         void restore(){browse(s,true,preview&&!panes.isEmpty());}
@@ -183,16 +191,16 @@ abstract class Browse extends Showcase {
             layer.setBackgroundColor(preview?0:INK);
             if(preview)previewFrame();
             navigation(s.tab);
-            int height=vh()-162;
+            int height=vh()-175;
             View ground=new View(Browse.this);ground.setBackground(shape(0xff0e1928,12,0));
             box(layer,ground,20,67,244,vh()-109);
             filter=input("Find a group",s.groupTerm,29,76,226);
             filter.setTextSize(0,d(15));
             rail=new ListView(Browse.this);styleList(rail);
-            int railHeight=vh()-177;
+            int railHeight=vh()-184;
             railStep=rowStep(railHeight,39);
             options=new Categories();rail.setAdapter(options);box(layer,rail,26,130,232,railHeight);
-            rail.setOnItemClickListener((a,v,p,id)->activate(visible.get(p),true));
+            rail.setOnItemClickListener((a,v,p,id)->{if(p>=0&&p<visible.size())activate(visible.get(p),true);});
             rail.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener(){
                 public void onNothingSelected(AdapterView<?> a){}
                 public void onItemSelected(AdapterView<?> a,View v,int p,long id){
@@ -223,11 +231,16 @@ abstract class Browse extends Showcase {
             int w=s.live&&!s.guide?390:653;
             cards=new Content();results.setAdapter(cards);
             box(layer,results,282,123,w,height);
+            results.getLayoutParams().height=d(step)*Math.max(1,Math.round((float)height/step));
+            rail.getLayoutParams().height=d(railStep)*Math.max(1,Math.round((float)railHeight/railStep));
             empty=lines("",291,155,w-25,114,16,SUB,4,false);
+            empty.setVisibility(View.GONE);
             empty.setOnClickListener(v->{if(!loading){if(!s.initialized)loadGroups();else reload();}});
+            subtitle.setOnClickListener(v->retryFailed());
+            subtitle.setOnFocusChangeListener((v,f)->v.setBackground(shape(f?AQUA:0,6,f?MINT:0)));
             results.setOnItemClickListener((a,v,p,id)->choose(p));
             results.setOnItemLongClickListener((a,v,p,id)->{
-                if(s.live){favorite(s.entries.get(p));return true;}return false;
+                if(valid())search(this::restore);return true;
             });
             results.setOnKeyListener((v,k,e)->{
                 int p=results.getSelectedItemPosition();
@@ -269,7 +282,7 @@ abstract class Browse extends Showcase {
                 String term=query.getText().toString().trim();
                 if(s.query.equals(term))return;
                 s.query=term;int job=++ticket;
-                s.reset();loading=false;cards.notifyDataSetChanged();empty.setText("Searching…");updateSide(null);
+                s.reset();loading=false;cards.notifyDataSetChanged();message("Searching…");updateSide(null);
                 ui.postDelayed(()->{if(valid()&&ticket==job&&s.initialized)reload();},220);
             });
             hint(s.live?"←  Groups       →  Channels       OK  Watch       Menu  Favorite       Hold OK  Search":
@@ -288,7 +301,7 @@ abstract class Browse extends Showcase {
             }
         }
         void loadGroups(){
-            title.setText(s.tab.equals(MOVIE)?"Movies":"Series");empty.setText("Loading groups…");
+            title.setText(s.tab.equals(MOVIE)?"Movies":"Series");message("Loading groups…");
             pool.execute(()->{
                 try{
                     Map<String,String> data;
@@ -309,14 +322,14 @@ abstract class Browse extends Showcase {
                         if(viaMovies)s.kind=MOVIE;else s.labels.put(ALL,s.tab.equals(MOVIE)?"All movies":"All series");
                         s.labels.putAll(map);loaded();
                     });
-                }catch(Exception e){later(mark,()->{empty.setText("Groups unavailable. Select to retry.");empty.setFocusable(true);empty.requestFocus();});}
+                }catch(Exception e){later(mark,()->{message("Groups unavailable. Select to retry.");empty.setFocusable(true);empty.requestFocus();});}
             });
         }
         void loaded(){
             s.initialized=true;
             if(!s.labels.containsKey(s.category))s.change(s.labels.keySet().iterator().next());
             filterRail();
-            if(!into)rail.requestFocus();
+            if(!into&&!filter.hasFocus()&&!query.hasFocus())rail.requestFocus();
             if(s.ready&&!local()){render(true);}else reload();
         }
         void filterRail(){
@@ -330,6 +343,7 @@ abstract class Browse extends Showcase {
         }
         void activate(String id,boolean enter){
             into=enter;
+            if(retryPage&&id.equals(s.category)&&enter){retryFailed();return;}
             if(!id.equals(s.category)){
                 s.change(id);query.setText("");options.notifyDataSetChanged();reload();
             }else if(enter&&!s.entries.isEmpty()){results.requestFocus();results.setSelection(s.position);into=false;}
@@ -337,7 +351,7 @@ abstract class Browse extends Showcase {
         }
         boolean local(){return s.live&&(ALL.equals(s.category)||FAV.equals(s.category)||(!syncing()&&byGroup.containsKey(s.category)));}
         void reload(){
-            ticket++;loading=false;s.more=false;
+            ticket++;loading=false;retryPage=false;s.more=false;
             if(local()){localList(true);return;}
             s.reset();cards.notifyDataSetChanged();updateSide(null);fetch();
         }
@@ -352,6 +366,7 @@ abstract class Browse extends Showcase {
         void appended(List<Item> batch){
             options.notifyDataSetChanged();
             if(!s.initialized)return;
+            status();
             if(ALL.equals(s.category)||FAV.equals(s.category)){
                 if(s.live)localList(false);
             }else if(s.live&&!syncing()&&!loading&&byGroup.containsKey(s.category)){
@@ -361,9 +376,9 @@ abstract class Browse extends Showcase {
         }
         void fetch(){
             if(loading)return;
-            loading=true;int version=++ticket,n=s.next;
+            loading=true;retryPage=false;int version=++ticket,n=s.next;
             String group=s.category,kind=s.kind,q=s.query;
-            status();if(s.entries.isEmpty())empty.setText("Loading…");
+            status();if(s.entries.isEmpty())message("Loading…");
             pool.execute(()->{
                 try{
                     Portal.Page batch=source.listing(kind,group,q,n);
@@ -379,9 +394,9 @@ abstract class Browse extends Showcase {
                 }catch(Exception ex){
                     later(mark,()->{
                         if(ticket!=version)return;
-                        loading=false;s.more=false;status();
-                        if(s.entries.isEmpty())empty.setText("Couldn’t load this group. Select it again to retry.");
-                        else subtitle.setText("More items unavailable. Reopen this group.");
+                        loading=false;s.more=false;retryPage=true;s.ready=false;status();
+                        if(s.entries.isEmpty())message("Couldn’t load this group. Select it again to retry.");
+                        else subtitle.setText("Select to retry loading more");
                     });
                 }
             });
@@ -389,15 +404,19 @@ abstract class Browse extends Showcase {
         void render(boolean restore){
             status();cards.notifyDataSetChanged();options.notifyDataSetChanged();
             if(s.entries.isEmpty()){
-                empty.setText(!s.query.isEmpty()?"No matches in this group":FAV.equals(s.category)?"Press Menu on a channel to add it here.":"No available titles in this group.");
+                message(!s.query.isEmpty()?"No matches in this group":FAV.equals(s.category)?"Press Menu on a channel to add it here.":"No available titles in this group.");
                 updateSide(null);return;
             }
-            empty.setText("");
+            message("");
             if(restore){
                 int p=Math.min(s.entries.size()-1,s.position);
                 if(into){results.requestFocus();into=false;}
                 results.setSelection(p);updateSide(s.entries.get(p));
             }else if(highlight==null)updateSide(s.entries.get(0));
+        }
+        void retryFailed(){
+            if(retryPage&&!loading)fetch();
+            else if(pausedSync&&s.live){retrySync();status();}
         }
         void status(){
             title.setText(s.title());
@@ -407,7 +426,9 @@ abstract class Browse extends Showcase {
             if(s.live&&syncing()&&ALL.equals(s.category))copy+=" loaded";
             else if(s.fromShows)copy+="    •    From Video Club";
             if(s.guide)copy+="    •    Now and next";
-            subtitle.setText(copy);
+            if(s.live&&pausedSync)copy+="    •    Sync paused. Select to retry";
+            subtitle.setFocusable(retryPage||s.live&&pausedSync);
+            subtitle.setText(retryPage?"Select to retry loading more":copy);
         }
         void choose(int p){
             if(p<0||p>=s.entries.size())return;
@@ -428,12 +449,25 @@ abstract class Browse extends Showcase {
                 art=new ImageView(Browse.this);art.setScaleType(ImageView.ScaleType.FIT_CENTER);
                 art.setPadding(d(22),d(15),d(22),d(15));box(layer,art,689,129,246,139);
             }else{
+                View hit=new View(Browse.this);box(layer,hit,689,129,246,139);
+                hit.setOnClickListener(v->watching());hit.setFocusable(false);
                 TextView playing=text("  PLAYING    "+panes.get(0).item.name,690,243,244,25,12,TEXT,true);
                 playing.setBackgroundColor(0xaf070e18);playing.setOnClickListener(v->watching());
             }
             station=text("",689,280,246,28,18,TEXT,true);
             now=lines("",689,315,246,57,15,MINT,3,true);
             next=lines("",689,379,246,54,14,SUB,3,false);
+            int room=(vh()-557)/48;
+            if(room>0){
+                similarTitle=text("More in this group",689,506,246,29,15,TEXT,true);
+                for(int j=0;j<Math.min(room,8);j++){
+                    TextView b=button("",689,542+48*j,246,41,()->{});
+                    b.setGravity(Gravity.CENTER_VERTICAL);b.setPadding(d(12),0,d(8),0);
+                    b.setTextSize(0,d(14));
+                    b.setOnClickListener(v->{if(v.getTag() instanceof Integer)choose((Integer)v.getTag());});
+                    similar.add(b);
+                }
+            }
             starButton=button("☆   Favorite",689,445,246,40,()->{if(highlight!=null)favorite(highlight);});
         }
         void updateSide(Item i){
@@ -442,6 +476,17 @@ abstract class Browse extends Showcase {
             now.setText(i==null?"":i.now.isEmpty()?i.group:"Now    "+i.now);
             next.setText(i==null?"":i.next.isEmpty()?(i.now.isEmpty()?"":i.group):"Next    "+i.next);
             starButton.setVisibility(i==null?View.INVISIBLE:View.VISIBLE);
+            if(similarTitle!=null){
+                int n=0;
+                if(i!=null)for(int ix=0;ix<s.entries.size()&&n<similar.size();ix++){
+                    Item other=s.entries.get(ix);
+                    if(!i.categoryId.equals(other.categoryId)||i.equals(other))continue;
+                    TextView b=similar.get(n++);b.setVisibility(View.VISIBLE);
+                    b.setText(other.num+"    "+other.name);b.setTag(ix);
+                }
+                similarTitle.setVisibility(n==0?View.INVISIBLE:View.VISIBLE);
+                while(n<similar.size())similar.get(n++).setVisibility(View.INVISIBLE);
+            }
             if(i==null){if(logo!=null){logo.setVisibility(View.INVISIBLE);art.setVisibility(View.INVISIBLE);}return;}
             starButton.setText(starred(i)?"★   In favorites":"☆   Add to favorites");
             if(logo!=null){
@@ -483,7 +528,7 @@ abstract class Browse extends Showcase {
                 else{name.setSingleLine(true);name.setTextSize(0,d(14));}
                 Integer n=counts.get(s.kind+id);
                 if(s.live){
-                    if(FAV.equals(id))n=stars;
+                    if(FAV.equals(id))n=starredIds.size();
                     else if(!syncing())n=ALL.equals(id)?Integer.valueOf(channels.size()):byGroup.get(id);
                 }
                 count.setText(n==null?"":"  "+number(n));count.setTextColor(active?MINT:FAINT);
