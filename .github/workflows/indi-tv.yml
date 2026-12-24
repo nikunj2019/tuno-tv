@@ -61,8 +61,15 @@ jobs:
         timeout-minutes: 11
         run: |
           export PATH="$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$ANDROID_HOME/cmdline-tools/latest/bin:$PATH"
+          export ANDROID_USER_HOME="$HOME/.android" ANDROID_AVD_HOME="$HOME/.android/avd"
+          mkdir -p "$ANDROID_AVD_HOME"
           sdkmanager "system-images;android-30;default;x86_64" "emulator" >/dev/null
-          echo no | avdmanager create avd -n indi -k "system-images;android-30;default;x86_64" --force
+          echo no | avdmanager create avd -n indi -p "$ANDROID_AVD_HOME/indi.avd" -k "system-images;android-30;default;x86_64" --force
+          if [ ! -s "$ANDROID_AVD_HOME/indi.ini" ]; then
+            INI=$(find "$HOME" -name indi.ini | head -1)
+            cp "$INI" "$ANDROID_AVD_HOME/indi.ini"
+          fi
+          emulator -list-avds
           sudo chown "$(id -un)" /dev/kvm
           emulator -avd indi -no-window -gpu swiftshader -no-audio -no-metrics -partition-size 2048 -no-snapshot -no-boot-anim -memory 2500 > emulator.log 2>&1 &
           emu=$!
