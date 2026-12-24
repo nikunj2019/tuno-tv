@@ -16,12 +16,13 @@ final class PlaybackOverlay extends FrameLayout {
     private final Playback host;
     private final Playback.Pane pane;
     private final boolean live;
-    private final TextView eyebrow,title,elapsed,total,primary,previous,next,detail;
+    private final TextView eyebrow,title,elapsed,total,fit,primary,previous,next,detail;
     private final SeekBar timeline;
     private final Transport transport;
     private final Runnable tick=this::refresh;
     private final Runnable hide=this::dismiss;
-    private boolean dragging;
+    private boolean dragging,liveLeft,leftPaused;
+    private TextView pauseKey,pauseHint;
     private long target=-1,lastStep;
     private int held;
 
@@ -69,7 +70,7 @@ final class PlaybackOverlay extends FrameLayout {
         place(transport,32,60,44,44);
         transport.setOnClickListener(v->host.press(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE));
         primary=hint("OK","",94,40,live?122:97,()->host.press(KeyEvent.KEYCODE_DPAD_CENTER));
-        int start=live?276:251;
+        int start=live?254:251;
         previous=cap("←",start,35);
         next=cap("→",start+40,35);
         detail=label("",start+85,60,140,44,15,TEXT,false);
@@ -77,20 +78,24 @@ final class PlaybackOverlay extends FrameLayout {
         next.setOnClickListener(v->step(10000));
         detail.setOnClickListener(v->step(10000));
         if(live){
-            hint("Hold OK","Search",510,78,87,()->host.search(host::watching));
+            pauseKey=cap("Hold ←",235,69);
+            pauseHint=label("Pause",313,60,68,44,15,TEXT,false);
+            pauseKey.setOnClickListener(v->host.press(KeyEvent.KEYCODE_MEDIA_PAUSE));
+            pauseHint.setOnClickListener(v->host.press(KeyEvent.KEYCODE_MEDIA_PAUSE));
+            hint("Hold OK","Search",509,75,86,()->host.search(host::watching));
             total.setOnClickListener(v->{
                 if(canSeek()){target=duration();commit();}
             });
         }
         hint("↩","Back",701,37,65,a::onBackPressed);
-        TextView fit=label(a.videoZoom()?"Fill (crop)":"Fit",816,60,112,44,15,TEXT,true);
+        fit=label(a.videoZoom()?"Fill (crop)":"Fit",816,60,112,44,15,TEXT,true);
         fit.setGravity(Gravity.CENTER);
         fit.setBackground(a.shape(0x36ffffff,10,0));
         fit.setContentDescription(a.videoZoom()?"Show the full picture":"Fill screen and crop edges");
         fit.setOnClickListener(v->{a.toggleVideoFit();a.watching();});
     }
 
-    private boolean liveNavigation(){return live&&(!pane.paused||!canSeek());}
+    private boolean liveNavigation(){return live&&!pane.paused;}
     private void step(long delta){
         if(liveNavigation()){host.openGuide(pane.item);return;}
         if(canSeek()){target=Math.max(0,Math.min(duration(),position()+delta));commit();}
@@ -152,6 +157,10 @@ final class PlaybackOverlay extends FrameLayout {
     private static void write(TextView t,String s){
         if(!s.contentEquals(t.getText()))t.setText(s);
     }
+    private void move(TextView t,int x){
+        LayoutParams lp=(LayoutParams)t.getLayoutParams();
+        if(lp.leftMargin!=host.dx(x)){lp.leftMargin=host.dx(x);t.setLayoutParams(lp);}
+    }
     private void shift(TextView text,int bottom){
         LayoutParams lp=(LayoutParams)text.getLayoutParams();
         int y=host.d(bottom)-lp.height;
@@ -187,13 +196,22 @@ final class PlaybackOverlay extends FrameLayout {
         String context=live&&!pane.item.num.isEmpty()?"     /     Channel "+pane.item.num:"";
         if(live&&!pane.item.now.isEmpty())context+="     •     "+pane.item.now;
         write(eyebrow,state+context);
-        write(primary,pane.failed?"Retry":live?"Channels":done?"Replay":play?"Play":"Pause");
+        write(primary,pane.failed?"Retry":done?"Replay":play?"Play":live?"Channels":"Pause");
+        String size=host.videoZoom()?"Fill":"Fit";
+        write(fit,pane.paused?"↑   "+size:live?size:"Menu  ·  "+size);
+        if(live){
+            boolean normal=liveNavigation();
+            pauseKey.setVisibility(normal?VISIBLE:GONE);
+            pauseHint.setVisibility(normal?VISIBLE:GONE);
+            move(next,normal?383:294);
+            move(detail,normal?427:339);
+        }
         previous.setVisibility(liveNavigation()?GONE:VISIBLE);
         write(detail,liveNavigation()?"Guide":seek?"Seek 10s":"Seek unavailable");
         if(transport.play!=play||transport.getContentDescription()==null){
             transport.play=play;transport.invalidate();transport.setContentDescription(play?"Play":"Pause");
         }
-        if(!play&&!dragging&&target<0&&!pane.failed)host.ui.postDelayed(tick,ready?500:250);
+        if((!play||!ready&&!done)&&!dragging&&target<0&&!pane.failed)host.ui.postDelayed(tick,ready?500:250);
     }
     void reveal(){
         if(!current())return;
@@ -234,7 +252,25 @@ final class PlaybackOverlay extends FrameLayout {
         // Normal live Left/Right still select the previous channel and guide.
         // In a paused DVR window they scrub until playback resumes.
         if(!left&&!right&&!rewind&&!forward)return false;
-        if((left||right)&&held!=key&&liveNavigation())return false;
+        // A quick Left still recalls the previous channel. A held Left pauses
+        // on five-button remotes. Consume its release before enabling scrubbing.
+        if(left&&live&&(liveLeft||liveNavigation())){
+            if(e.getAction()==KeyEvent.ACTION_DOWN){
+                if(e.getRepeatCount()==0){liveLeft=true;leftPaused=false;}
+                else if(liveLeft&&!leftPaused){
+                    leftPaused=true;host.press(KeyEvent.KEYCODE_MEDIA_PAUSE);
+                }
+            }else{
+                boolean previousChannel=liveLeft&&!leftPaused&&!e.isCanceled();
+                liveLeft=false;leftPaused=false;
+                if(previousChannel){
+                    if(host.previous!=null)host.press(key);
+                    else reveal();
+                }
+            }
+            return true;
+        }
+        if(right&&held!=key&&liveNavigation())return false;
         if(e.getAction()==KeyEvent.ACTION_UP){
             if(held==key){if(e.isCanceled())cancelPreview();else commit();}
             return true;

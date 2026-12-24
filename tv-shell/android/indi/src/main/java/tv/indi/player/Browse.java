@@ -85,6 +85,12 @@ abstract class Browse extends Showcase {
         TextClock clock=new TextClock(this);clock.setTextColor(0xffe1e1e4);clock.setTextSize(0,d(14));
         clock.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);box(layer,clock,833,11,91,40);
     }
+    @Override boolean indexedFavorite(Item i){return starredIds.contains(i.key());}
+    @Override void allLive(boolean intoChannels){
+        Shelf s=shelf(LIVE);
+        s.change(ALL);s.groupTerm="";s.query="";s.reset();
+        browse(s,intoChannels,false);
+    }
     @Override void playFromHome(Item i,Runnable parent){origin=null;returnTo=parent;play(i,"");}
     @Override void section(String tab){
         if(HOME.equals(tab)){home();return;}
@@ -292,7 +298,7 @@ abstract class Browse extends Showcase {
                         if(!valid()||results.getFirstVisiblePosition()!=first)return;
                         for(int p=first;p<Math.min(s.entries.size(),first+n);p++){
                             Item i=s.entries.get(p);
-                            if((i.now.isEmpty()||s.guide&&i.next.isEmpty())&&programRequests.add(i.key()))
+                            if(!i.guideFresh()&&(i.now.isEmpty()||s.guide)&&programRequests.add(i.key()))
                                 epg(i,()->{if(valid()){cards.notifyDataSetChanged();if(i==highlight)updateSide(i);}});
                         }
                     },280);
@@ -530,13 +536,16 @@ abstract class Browse extends Showcase {
                 GradientDrawable g=new GradientDrawable(GradientDrawable.Orientation.TL_BR,new int[]{tones[(i.name.hashCode()&0x7fffffff)%tones.length],0xff19191e});g.setCornerRadius(d(12));logo.setBackground(g);
                 logo.setText(initials(i.name));Glide.with(Browse.this).clear(art);art.setImageDrawable(null);
                 if(!i.art.isEmpty()){
-                    Glide.with(Browse.this).load(i.art).fitCenter().into(art);
-                    art.getViewTreeObserver().addOnPreDrawListener(new ViewTreeObserver.OnPreDrawListener(){
-                        public boolean onPreDraw(){if(i!=highlight||art.getDrawable()!=null){if(i==highlight)logo.setText("");art.getViewTreeObserver().removeOnPreDrawListener(this);}return true;}
-                    });
+                    Glide.with(Browse.this).load(i.art).fitCenter().into(
+                        new com.bumptech.glide.request.target.DrawableImageViewTarget(art){
+                            @Override protected void setResource(Drawable d){
+                                super.setResource(d);
+                                if(d!=null&&valid()&&i==highlight)logo.setText("");
+                            }
+                        });
                 }
             }
-            if(i.next.isEmpty()&&programRequests.add(i.key()))ui.postDelayed(()->{
+            if(!i.guideFresh()&&programRequests.add(i.key()))ui.postDelayed(()->{
                 if(valid()&&highlight==i)epg(i,()->{if(valid()&&i==highlight){updateSide(i);cards.notifyDataSetChanged();}});
                 else programRequests.remove(i.key());
             },200);

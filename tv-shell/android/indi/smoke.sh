@@ -160,6 +160,11 @@ snapshot 06a-home-card "Live now"
 key DPAD_CENTER
 wait_for_bars expanded
 adb exec-out screencap -p > evidence/06b-live-playing.png
+adb shell input keyevent --longpress DPAD_LEFT
+snapshot 06b-live-paused "Paused" "Seek unavailable" "India News"
+key DPAD_LEFT
+snapshot 06b-live-safe "Paused" "Seek unavailable" "India News"
+key DPAD_CENTER
 key BACK
 snapshot 06c-home-return "Live TV" "Movies" "Live now"
 python3 - <<'PY'
@@ -193,10 +198,14 @@ key DPAD_RIGHT
 snapshot 08a-vod-forward "Paused" "Seek" "00:35"
 key DPAD_LEFT
 snapshot 08a-vod-backward "Paused" "Seek" "00:35"
-key 126 # MEDIA_PLAY
+key DPAD_CENTER # Resume using OK
 sleep 2
-key 127
+key DPAD_CENTER # Pause using OK
 snapshot 08a-vod-resumed "Paused" "Seek" "00:35"
+key MEDIA_FAST_FORWARD
+snapshot 08a-vod-media-forward "Paused" "Seek" "00:35"
+key MEDIA_REWIND
+snapshot 08a-vod-media-rewind "Paused" "Seek" "00:35"
 # Elapsed must reflect a real seek in both directions. The paused timeline
 # stays still while the accessibility dump waits for UI idle.
 python3 - <<'PY'
@@ -217,6 +226,8 @@ print("VOD elapsed seconds",start,ahead,back,resumed,"duration 35")
 assert 0 < start < 23
 assert abs(ahead-start-10)<=1 and abs(ahead-back-10)<=1
 assert abs(start-back)<=1 and resumed>back
+assert abs(elapsed("media-forward")-resumed-10)<=1
+assert abs(elapsed("media-rewind")-resumed)<=1
 PY
 key BACK
 snapshot 08a-return "Hindi Movies" "Amber Sky"

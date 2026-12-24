@@ -318,7 +318,11 @@ abstract class Playback extends Tv {
             else if(k>=19&&k<=22)focus=Grid.move(focus,k,panes.size(),Grid.stacked(windowWidth,windowHeight));
             watching();return;
         }
-        if(k==85||k==126||k==127||(!p.item.live()&&ok)){
+        if(p.paused&&k==KeyEvent.KEYCODE_DPAD_DOWN){if(controls!=null)controls.reveal();return;}
+        if((p.paused&&k==KeyEvent.KEYCODE_DPAD_UP)||(k==KeyEvent.KEYCODE_MENU&&(!p.item.live()||p.paused))){
+            toggleVideoFit();watching();return;
+        }
+        if(k==85||k==126||k==127||((!p.item.live()||p.paused)&&ok)){
             if(p.player!=null){
                 if(controls!=null)controls.cancelPreview();
                 boolean finished=p.player.getPlaybackState()==Player.STATE_ENDED;

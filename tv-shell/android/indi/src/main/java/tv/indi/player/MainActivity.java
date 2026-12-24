@@ -162,7 +162,7 @@ public final class MainActivity extends Browse {
             }
         });
     }
-    Item last(){for(Item i:channels)if(i.id.equals(pref.getString(scope+"last","")))return i;return null;}
+    Item last(){String id=pref.getString(scope+"last","");if(!id.isEmpty())for(Item i:channels)if(i.id.equals(id))return i;return null;}
     boolean starred(Item i){return pref.getBoolean(scope+"star."+i.key(),false);}
     void star(Item i){
         boolean on=!starred(i);pref.edit().putBoolean(scope+"star."+i.key(),on).apply();

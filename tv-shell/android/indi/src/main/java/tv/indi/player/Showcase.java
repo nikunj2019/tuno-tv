@@ -27,9 +27,12 @@ abstract class Showcase extends Playback {
     private String seriesCategory;
 
     @Override void clear(Runnable b){
+        if(showcasePage!=null)showcasePage.dispose();
         super.clear(b);showcasePage=null;
     }
 
+    abstract void allLive(boolean channels);
+    abstract boolean indexedFavorite(Item item);
     abstract void playFromHome(Item item,Runnable parent);
     private static final class Resume {
         final Portal owner;
@@ -100,6 +103,28 @@ abstract class Showcase extends Playback {
         View pendingFocus;
         int background;
 
+        final Runnable guideTick=new Runnable(){
+            public void run(){
+                if(page!=mark||source.closed)return;
+                if(displayed!=null&&!displayed.guideFresh()){
+                    Item shown=displayed;
+                    epg(shown,()->{if(shown==displayed)description.setText(program(shown));});
+                }
+                ui.postDelayed(this,60000);
+            }
+        };
+        void releaseArt(View v){
+            if(v instanceof ImageView&&v!=scenic)Glide.with(Showcase.this).clear((ImageView)v);
+            else if(v instanceof ViewGroup){
+                ViewGroup group=(ViewGroup)v;
+                for(int i=0;i<group.getChildCount();i++)releaseArt(group.getChildAt(i));
+            }
+        }
+        void dispose(){
+            ui.removeCallbacks(guideTick);
+            scenic.animate().cancel();scenic.setImageDrawable(null);
+            releaseArt(column);
+        }
         void render(){
             scroll.setVerticalScrollBarEnabled(false);
             scroll.setOverScrollMode(View.OVER_SCROLL_NEVER);
@@ -121,16 +146,7 @@ abstract class Showcase extends Playback {
             refresh();quickGroups();
             if(shelfOwner==source&&moviesHome!=null&&android.os.SystemClock.elapsedRealtime()-shelfTime<180000)loadPosters();
             else ui.postDelayed(()->{if(mark==page)loadPosters();},180);
-            ui.postDelayed(new Runnable(){
-                public void run(){
-                    if(page!=mark||source.closed)return;
-                    if(displayed!=null&&!displayed.guideFresh()){
-                        Item shown=displayed;
-                        epg(shown,()->{if(shown==displayed)description.setText(program(shown));});
-                    }
-                    ui.postDelayed(this,60000);
-                }
-            },60000);
+            ui.postDelayed(guideTick,60000);
         }
         Runnable returnHere(String rail,Item item){
             Resume saved=new Resume(source,feature,lineup,rail,item.key());
@@ -247,15 +263,20 @@ abstract class Showcase extends Playback {
             }else{
                 if(feature==null){
                     feature=last();
-                    if(feature==null)for(Item i:channels)if(starred(i)&&featuredGroup(i.group)){feature=i;break;}
+                    if(feature!=null&&!featuredGroup(feature.group))feature=null;
+                    if(feature==null)for(Item i:channels)if(indexedFavorite(i)&&featuredGroup(i.group)){feature=i;break;}
                     if(feature==null)for(Item i:channels)if(backdrop(i)==R.drawable.cricket&&featuredGroup(i.group)){feature=i;break;}
-                    if(feature==null)feature=channels.get(0);
+                    if(feature==null)for(Item i:channels)if(featuredGroup(i.group)){feature=i;break;}
+                    if(feature==null){
+                        title.setText("Live TV");description.setText("Browse your channel groups");
+                        live.clearCards();live.end("All channels",()->allLive(true));return;
+                    }
                 }
                 LinkedHashMap<String,Item> picks=new LinkedHashMap<>();
                 HashSet<String> groups=new HashSet<>();
                 for(Item i:channels){
                     if(picks.size()>=5)break;
-                    if(!i.equals(feature)&&starred(i)&&featuredGroup(i.group))picks.put(i.key(),i);
+                    if(!i.equals(feature)&&indexedFavorite(i)&&featuredGroup(i.group))picks.put(i.key(),i);
                 }
                 for(Item i:channels){
                     if(picks.size()>=14)break;
@@ -272,7 +293,7 @@ abstract class Showcase extends Playback {
             feature(feature);
             live.clearCards();
             for(Item i:lineup)liveChannel(i);
-            live.end("All channels",()->section(LIVE));
+            live.end("All channels",()->allLive(true));
         }
         void liveChannel(Item i){
             int index=live.tiles.size();
@@ -308,7 +329,7 @@ abstract class Showcase extends Playback {
                 });
             };
             if(index<5)ui.postDelayed(update,index*210L+100);
-            card.setTag((Runnable)()->{feature(i);update.run();});
+            card.setTag((Runnable)()->{if(!i.now.isEmpty())subtitle.setText(i.now);update.run();feature(i);});
         }
         void quickGroups(){
             if(source.groups.isEmpty())return;
@@ -319,6 +340,7 @@ abstract class Showcase extends Playback {
                 String found=null;
                 for(Map.Entry<String,String> e:source.groups.entrySet()){
                     String val=e.getValue().toUpperCase(Locale.ROOT);
+                    if(!featuredGroup(val))continue;
                     if(val.contains(word)&&found==null)found=e.getKey();
                     if(val.equals(word)){found=e.getKey();break;}
                 }
@@ -329,7 +351,7 @@ abstract class Showcase extends Playback {
                 if(featuredGroup(e.getValue()))picks.put(e.getKey(),e.getValue());
             }
             Rail groups=new Rail("Channel groups",43);
-            groups.end("All groups",()->section(LIVE));
+            groups.end("All groups",()->allLive(false));
             for(Map.Entry<String,String> e:picks.entrySet()){
                 String key=e.getKey(),name=e.getValue();
                 int n=groups.tiles.size();
@@ -386,6 +408,7 @@ abstract class Showcase extends Playback {
             Rail rail=new Rail(heading,197);
             for(Item i:data){
                 if(rail.tiles.size()>=12)break;
+                if(!featuredGroup(i.group))continue;
                 final int index=rail.tiles.size();
                 FrameLayout tile=rail.tile(119,TINT[index%TINT.length],()->details(i,returnHere(heading,i)));
                 bookmark(heading,i,tile);
@@ -458,7 +481,7 @@ abstract class Showcase extends Playback {
                 carousel.addView(strip,WRAP,MATCH);
                 column.addView(carousel,MATCH,d(h+18));
             }
-            void clearCards(){strip.removeAllViews();tiles.clear();}
+            void clearCards(){releaseArt(strip);strip.removeAllViews();tiles.clear();}
             FrameLayout tile(int w,int tint,Runnable action){
                 int index=tiles.size();
                 FrameLayout tile=new FrameLayout(Showcase.this);
