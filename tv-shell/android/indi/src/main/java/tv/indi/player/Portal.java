@@ -40,6 +40,8 @@ final class Portal {
         private final String searchable;
         private final Object liveCatalog;
         volatile String now="",next="";
+        volatile long guideValidUntil;
+        boolean guideFresh(){return System.currentTimeMillis()<guideValidUntil;}
         Item(String type,JSONObject d,Map<String,String> groups){this(type,d,groups,null,"");}
         Item(String type,JSONObject d,Map<String,String> groups,HttpUrl origin,String category){
             data=d; this.type=type;
@@ -578,8 +580,17 @@ final class Portal {
     }
     void guide(Item channel)throws Exception{
         JSONArray a=rows(api(LIVE,"get_short_epg","ch_id",channel.id,"size","2"));
-        if(a.length()>0)channel.now=a.getJSONObject(0).optString("name");
-        if(a.length()>1)channel.next=a.getJSONObject(1).optString("name");
+        long now=System.currentTimeMillis();
+        long expiry=now+300000L;
+        if(a.length()>0){
+            JSONObject current=a.getJSONObject(0);
+            channel.now=current.optString("name");
+            long end=current.optLong("stop_timestamp",0);
+            if(end>0&&end<10000000000L)end*=1000;
+            if(end>now)expiry=Math.min(expiry,end);
+        }
+        channel.next=a.length()>1?a.getJSONObject(1).optString("name"):"";
+        channel.guideValidUntil=expiry;
     }
     static String clean(String cmd){return cmd.trim().replaceFirst("(?i)^(ffmpeg|ffrt|auto|ffrt2)\\s+","").split("\\s+")[0];}
     String resolve(Item item,String ep)throws Exception{

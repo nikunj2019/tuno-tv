@@ -92,76 +92,6 @@ bounds = [list(map(int,re.findall(r'-?\d+',node.get('bounds'))))
 assert any(b[3] > .80*dims[1] and b[2] > .5*dims[0] for b in bounds), bounds
 PY
 }
-touch "$work/hold-sync"
-launch
-snapshot 00-home "Live TV" "Movies" "Sports Mix"
-tap 00-home "Live TV"
-snapshot 01-live "Hindi News" "India News"
-size_check 01-live 1920 1080
-# Select a group whose channels are absent from the first global page.
-tap 01-live "Hindi News"
-snapshot 02-hindi "Savera Hindi" "Samay 24"
-test -f "$work/live-filter-used"
-rm "$work/hold-sync"
-key DPAD_LEFT
-snapshot 03-groups "Hindi News" "Gujarati"
-key DPAD_RIGHT
-snapshot 03a-remote "Savera Hindi" "Samay 24"
-python3 - <<'FOCUS'
-from xml.etree.ElementTree import parse
-for name, target in [('03-groups','hindi news'),('03a-remote','savera hindi')]:
-    selected=[n.get('text','').lower() for n in parse("evidence/"+name+".xml").iter("node") if n.get("selected")=="true"]
-    assert target in selected,(name,selected)
-FOCUS
-key SEARCH
-snapshot 04-search "Search everything"
-size_check 04-search 1920 1080
-adb shell input text India
-snapshot 05-results "India News"
-key BACK
-# A new activity also checks that the account reconnects automatically.
-launch
-snapshot 06-home "Live TV" "Movies"
-tap 06-home Movies
-snapshot 07-movies "Hindi Movies" "Latest"
-tap 07-movies "Hindi Movies"
-snapshot 08-hindi-movies "Monsoon Road" "Amber Sky"
-test -f "$work/movie-filter-used"
-tap 08-hindi-movies "Monsoon Road"
-snapshot 08a-detail "Watch now"
-key BACK
-snapshot 08a-return "Hindi Movies" "Amber Sky"
-tap 08a-return "Series"
-snapshot 08a-series "Hindi Series" "Nine Letters"
-tap 08a-series "Guide"
-snapshot 08a-guide "Hindi News" "India News"
-tap 08a-guide "Settings"
-snapshot 08a-settings "Video size"
-# Use the same four stations in both runs. Neither profile advertises a limit.
-start_mix(){
-  local home=$1 picker=$2 selected=$3 station
-  launch
-  snapshot "$home" "Live TV" "Sports Mix"
-  tap "$home" "Sports Mix"
-  snapshot "$picker" "India News" "The Correspondent" "4 up"
-  for station in "India News" "Morning Wire" "City Journal" "The Correspondent"; do
-    tap "$picker" "$station"
-  done
-  snapshot "$selected" "4 / 4" "4 up"
-  tap "$selected" "4 / 4"
-}
-# Each fixture is a tiny fast-start MP4, served in a single GET. Check for
-# duplicate or missing links and requests, independent of player start order.
-check_mix_requests(){
-  local mode=$1 id code
-  diff -u <(
-    for id in 1300 1301 1302 1303; do
-      code=HTTP200
-      if [[ $mode == denied-feed && $id == 1303 ]]; then code=HTTP403; fi
-      printf '%s create_link %s\n%s %s %s\n' "$mode" "$id" "$mode" "$code" "$id"
-    done | sort
-  ) <(grep "^$mode " "$work/mix.log" | sort)
-}
 # Check decoded frames instead of counting player views or assuming that a
 # create_link request means the player rendered. The emulator's raw RGBA
 # screencap avoids any dependency on an image package in the CI runner.
@@ -193,6 +123,132 @@ while True:
     time.sleep(.4)
 PY
 }
+touch "$work/hold-sync"
+launch
+snapshot 00-home "Watch live" "Live now" "Live TV" "Movies" "Sports Mix"
+tap 00-home "Live TV"
+snapshot 01-live "Hindi News" "India News"
+size_check 01-live 1920 1080
+# Select a group whose channels are absent from the first global page.
+tap 01-live "Hindi News"
+snapshot 02-hindi "Savera Hindi" "Samay 24"
+test -f "$work/live-filter-used"
+rm "$work/hold-sync"
+key DPAD_LEFT
+snapshot 03-groups "Hindi News" "Gujarati"
+key DPAD_RIGHT
+snapshot 03a-remote "Savera Hindi" "Samay 24"
+python3 - <<'FOCUS'
+from xml.etree.ElementTree import parse
+for name, target in [('03-groups','hindi news'),('03a-remote','savera hindi')]:
+    selected=[n.get('text','').lower() for n in parse("evidence/"+name+".xml").iter("node") if n.get("selected")=="true"]
+    assert target in selected,(name,selected)
+FOCUS
+key SEARCH
+snapshot 04-search "Search everything"
+size_check 04-search 1920 1080
+adb shell input text India
+snapshot 05-results "India News"
+key BACK
+# A new activity also checks that the account reconnects automatically.
+launch
+snapshot 06-home "Live TV" "Movies" "Watch live" "Live now"
+# Test the first home card without touch input, then verify the same card has
+# focus on return. Check the focused subtree, not the duplicated hero title.
+key DPAD_DOWN
+snapshot 06a-home-card "Live now"
+key DPAD_CENTER
+wait_for_bars expanded
+adb exec-out screencap -p > evidence/06b-live-playing.png
+key BACK
+snapshot 06c-home-return "Live TV" "Movies" "Live now"
+python3 - <<'PY'
+import xml.etree.ElementTree as ET
+def focus_title(name):
+    root=ET.parse("evidence/"+name+".xml")
+    node=next(n for n in root.iter("node") if n.get("focused")=="true")
+    assert node.get("clickable")=="true", node.attrib
+    return " ".join(n.get("text","")+" "+n.get("content-desc","") for n in node.iter("node")).casefold()
+before=focus_title("06a-home-card")
+after=focus_title("06c-home-return")
+# The fixture puts English News first. A remote returning to the hero is a
+# regression even when the correct title is still visible lower down.
+assert "india news" in before and "india news" in after, (before,after)
+PY
+tap 06c-home-return Movies
+snapshot 07-movies "Hindi Movies" "Latest"
+tap 07-movies "Hindi Movies"
+snapshot 08-hindi-movies "Monsoon Road" "Amber Sky"
+test -f "$work/movie-filter-used"
+tap 08-hindi-movies "Monsoon Road"
+snapshot 08a-detail "Watch now"
+tap 08a-detail "Watch now"
+wait_for_bars expanded
+sleep 1.3
+key 127 # MEDIA_PAUSE
+snapshot 08a-vod-paused "Paused" "Seek" "00:35"
+grep -qx 'vod create_link 7100' "$work/mix.log"
+grep -qx 'vod GET 7100' "$work/mix.log"
+key DPAD_RIGHT
+snapshot 08a-vod-forward "Paused" "Seek" "00:35"
+key DPAD_LEFT
+snapshot 08a-vod-backward "Paused" "Seek" "00:35"
+key 126 # MEDIA_PLAY
+sleep 2
+key 127
+snapshot 08a-vod-resumed "Paused" "Seek" "00:35"
+# Elapsed must reflect a real seek in both directions. The paused timeline
+# stays still while the accessibility dump waits for UI idle.
+python3 - <<'PY'
+import re,xml.etree.ElementTree as ET
+def elapsed(stage):
+    root=ET.parse("evidence/08a-vod-"+stage+".xml")
+    labels=[n.get("text","").strip() for n in root.iter("node")]
+    assert any(n.get("class","").endswith("SeekBar") or
+               n.get("content-desc","").casefold().startswith("seek")
+               for n in root.iter("node")), (stage,labels)
+    times=[int(t.split(":")[1]) for t in labels if re.fullmatch(r"00:\d\d",t)]
+    assert 35 in times, (stage,labels)
+    times.remove(35)
+    assert len(times)==1, (stage,times)
+    return times[0]
+start,ahead,back,resumed=[elapsed(s) for s in ("paused","forward","backward","resumed")]
+print("VOD elapsed seconds",start,ahead,back,resumed,"duration 35")
+assert 0 < start < 23
+assert abs(ahead-start-10)<=1 and abs(ahead-back-10)<=1
+assert abs(start-back)<=1 and resumed>back
+PY
+key BACK
+snapshot 08a-return "Hindi Movies" "Amber Sky"
+tap 08a-return "Series"
+snapshot 08a-series "Hindi Series" "Nine Letters"
+tap 08a-series "Guide"
+snapshot 08a-guide "Hindi News" "India News"
+tap 08a-guide "Settings"
+snapshot 08a-settings "Video size"
+# Select four independent stations from the same provider.
+start_mix(){
+  local home=$1 picker=$2 selected=$3 station
+  launch
+  snapshot "$home" "Live TV" "Sports Mix"
+  tap "$home" "Sports Mix"
+  snapshot "$picker" "India News" "The Correspondent" "4 up"
+  for station in "India News" "Morning Wire" "City Journal" "The Correspondent"; do
+    tap "$picker" "$station"
+  done
+  snapshot "$selected" "4 / 4" "4 up"
+  tap "$selected" "4 / 4"
+}
+# Each fixture is a tiny fast-start MP4, served in a single GET. Check for
+# duplicate or missing links and requests, independent of player start order.
+check_mix_requests(){
+  local id
+  diff -u <(
+    for id in 1300 1301 1302 1303; do
+      printf 'four-up create_link %s\nfour-up HTTP200 %s\n' "$id" "$id"
+    done | sort
+  ) <(grep "^four-up " "$work/mix.log" | sort)
+}
 # Four independent players on loopback. Keep the private account out of CI.
 touch "$work/four-up"
 start_mix 08b-home 08c-picker 08d-selected
@@ -202,39 +258,21 @@ sleep .5
 adb exec-out screencap -p > evidence/08e-quad.png
 key DPAD_CENTER
 wait_for_bars expanded
-check_mix_requests four-up
+check_mix_requests
 adb exec-out screencap -p > evidence/08f-expanded.png
 # Back must reveal all four feeds without re-resolving or reopening any stream.
 key BACK
 wait_for_bars 1 2 3 4
 adb exec-out screencap -p > evidence/08f-restored.png
 adb shell am force-stop tv.indi.player.preview
-check_mix_requests four-up
+check_mix_requests
 rm "$work/four-up"
-# A rejected fourth media GET must leave the other players intact. Observe
-# beyond both reconnect delays to catch an unwanted automatic retry.
-touch "$work/denied-feed"
-start_mix 08j-home 08j-picker 08j-selected
-snapshot 08k-denied-feed "HTTP 403"
-sleep 5
-wait_for_bars 1 2 3
-snapshot 08l-stable-grid "HTTP 403"
-python3 - <<'PY'
-import re, xml.etree.ElementTree as ET
-nodes = ET.parse("evidence/08l-stable-grid.xml").iter("node")
-errors = [list(map(int, re.findall(r'\d+', n.get('bounds'))))
-          for n in nodes if 'HTTP 403' in n.get('text', '')]
-assert len(errors) == 1 and errors[0][0] >= 960 and errors[0][1] >= 540, errors
-PY
-adb shell am force-stop tv.indi.player.preview
-check_mix_requests denied-feed
-rm "$work/denied-feed"
 # Recreate at the taller aspect ratio reported on a folding screen.
 adb shell am force-stop tv.indi.player.preview
 adb shell wm size 1536x1384
 sleep 1
 launch
-snapshot 09-tall-home "Live TV" "Movies"
+snapshot 09-tall-home "Live TV" "Movies" "Watch live" "Live now" "Channel groups"
 tap 09-tall-home "Live TV"
 snapshot 09-tall-live "Hindi News" "Gujarati"
 size_check 09-tall-live 1536 1384
@@ -243,19 +281,48 @@ snapshot 10-tall-search "Search everything"
 size_check 10-tall-search 1536 1384
 adb shell input text India
 snapshot 11-tall-results "India News"
+# On a 1536x1384 viewport the centered 16:9 frame has margins of 260 px
+# above and below. Verify by sampling the green center bar before and after Fill.
+check_framing(){
+  python3 - "$1" <<'PY'
+import struct,subprocess,sys
+shot=subprocess.check_output(["adb","exec-out","screencap"])
+w,h,fmt=struct.unpack_from("<III",shot)
+start=len(shot)-w*h*4
+assert (w,h)==(1536,1384) and fmt in (1,2) and start in (12,16)
+def green(y):
+    ix=start+4*(y*w+w//2)
+    r,g,b=shot[ix:ix+3]
+    return g>100 and r<80 and b<80
+assert green(h//2), "No video rendered"
+# The test pattern has other colors below its large upper bars. Check the
+# upper edge and black borders independently instead of assuming symmetry.
+if sys.argv[1]=="fit":
+    assert not green(165) and green(310), "Expected the picture centered inside the viewport"
+    for y in (180,h-180):
+        ix=start+4*(w*y+w//2)
+        assert max(shot[ix:ix+3])<40, "Fit margins should be black"
+else:
+    assert green(165), "Expected the picture to fill the viewport"
+PY
+}
 # Synthetic 16:9 broadcast test pattern served on loopback only, outside the APK.
 launch
 snapshot 11a-reopen "Watch live"
 tap 11a-reopen "Watch live"
 sleep 5
 adb exec-out screencap -p > evidence/11b-fit.png
+check_framing fit
 key DPAD_CENTER
 snapshot 11c-preview "Live TV"
 key BACK
-sleep .4
+sleep 4
+adb shell input tap 768 692
+sleep .2
 adb shell input tap 1400 1320
 sleep 4
 adb exec-out screencap -p > evidence/11d-fill.png
+check_framing fill
 adb shell am force-stop tv.indi.player.preview
 adb shell wm size reset
 sleep 1

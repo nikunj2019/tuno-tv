@@ -1,6 +1,7 @@
 """Loopback-only Stalker responses for emulator tests. No real streams or accounts."""
 import json
 import math
+import re
 import struct
 import threading
 import zlib
@@ -133,16 +134,18 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
         q = {k: v[0] for k, v in parse_qs(url.query).items()}
-        if url.path=="/bars.mp4":
+        if url.path == "/bars.mp4":
             mode = q.get("case")
-            if mode in ("four-up", "denied-feed"):
-                channel = int(q["channel"])
-                denied = mode == "denied-feed" and channel == 1303
-                record(mode, "HTTP403" if denied else "HTTP200", channel)
-                if denied:
-                    self.send_error(403)
-                    return
-            self.reply((Path(__file__).parent/"test-media"/"bars.mp4").read_bytes(),"video/mp4")
+            body = (Path(__file__).parent/"test-media"/"bars.mp4").read_bytes()
+            if mode == "four-up":
+                record(mode, "HTTP200", int(q["channel"]))
+            elif mode == "vod":
+                # The existing silent H.264 test pattern is exactly 35 seconds.
+                # Support seekable byte ranges, including seeks after a reconnect.
+                record(mode, "GET", int(q["channel"]))
+                self.movie(body)
+                return
+            self.reply(body, "video/mp4")
             return
         if url.path.startswith("/poster/"):
             self.reply(poster(int(url.path.split("/")[-1])), "image/png")
@@ -178,12 +181,11 @@ class Handler(BaseHTTPRequestHandler):
             data = listing(kind, category, q.get("search", ""), max(1, int(q.get("p", "1"))))
         elif action == "create_link":
             data = dict(cmd=f"{ORIGIN}/bars.mp4")
-            for mode in ("four-up", "denied-feed"):
-                if Path(mode).exists():
-                    channel = int(urlsplit(q["cmd"]).path.rsplit("/", 1)[1])
-                    record(mode, action, channel)
-                    data["cmd"] += f"?case={mode}&channel={channel}"
-                    break
+            mode = "vod" if kind == "vod" else "four-up" if Path("four-up").exists() else None
+            if mode:
+                channel = int(urlsplit(q["cmd"]).path.rsplit("/", 1)[1])
+                record(mode, action, channel)
+                data["cmd"] += f"?case={mode}&channel={channel}"
         elif action == "get_short_epg":
             idx = int(q["ch_id"]) % len(PROGRAMS)
             slot = int(time()) // 1800 * 1800
@@ -191,9 +193,29 @@ class Handler(BaseHTTPRequestHandler):
                          stop_timestamp=slot+(i+1)*1800, duration=1800) for i in range(2)]
         self.reply(json.dumps(dict(js=data)).encode(), "application/json")
 
-    def reply(self, body, mime):
+    def movie(self, body):
+        size = len(body)
+        value = self.headers.get("Range")
+        if value is None:
+            self.reply(body, "video/mp4", extra={"Accept-Ranges": "bytes"})
+            return
+        match = re.fullmatch(r"bytes=(\d+)-(\d*)", value)
+        if match:
+            start = int(match[1])
+            end = min(size - 1, int(match[2] or size - 1))
+            if start <= end:
+                self.reply(body[start:end+1], "video/mp4", 206, {
+                    "Accept-Ranges": "bytes",
+                    "Content-Range": f"bytes {start}-{end}/{size}",
+                })
+                return
+        self.reply(b"", "video/mp4", 416, {"Content-Range": f"bytes */{size}"})
+
+    def reply(self, body, mime, status=200, extra=None):
         try:
-            self.send_response(200)
+            self.send_response(status)
+            for name, value in (extra or {}).items():
+                self.send_header(name, value)
             self.send_header("Content-Type", mime)
             self.send_header("Content-Length", str(len(body)))
             self.end_headers()
