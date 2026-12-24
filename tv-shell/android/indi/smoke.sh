@@ -15,6 +15,7 @@ cleanup(){
   adb logcat -d -s AndroidRuntime:E > evidence/errors.txt || true
   adb shell wm size reset || true
   kill "$server" || true
+  if [[ -f "$work/mix.log" ]]; then cp "$work/mix.log" evidence/mix.log; fi
   rm -rf "$work"
 }
 trap cleanup EXIT
@@ -136,16 +137,51 @@ tap 08a-series "Guide"
 snapshot 08a-guide "Hindi News" "India News"
 tap 08a-guide "Settings"
 snapshot 08a-settings "Video size"
+# Use the same station order for every test. Only the fixture profile changes.
+start_mix(){
+  local home=$1 picker=$2 selected=$3 mode=$4 station
+  launch
+  snapshot "$home" "Live TV" "Sports Mix"
+  tap "$home" "Sports Mix"
+  snapshot "$picker" "India News" "The Correspondent" "$mode"
+  for station in "India News" "Morning Wire" "City Journal" "The Correspondent"; do
+    tap "$picker" "$station"
+  done
+  snapshot "$selected" "4 / 4" "$mode"
+  tap "$selected" "4 / 4"
+}
+# Check decoded frames instead of counting player views or assuming that a
+# create_link request means the player rendered. The emulator's raw RGBA
+# screencap avoids any dependency on an image package in the CI runner.
+wait_for_bars(){
+  python3 - "$@" <<'PY'
+import struct, subprocess, sys, time
+expected = list(map(int, sys.argv[1:]))
+deadline = time.monotonic() + 15
+while True:
+    shot = subprocess.check_output(["adb", "exec-out", "screencap"])
+    w, h, fmt = struct.unpack_from("<III", shot)
+    start = len(shot) - 4*w*h
+    assert fmt in (1, 2) and start in (12, 16), (w, h, fmt, start)
+    visible = []
+    for index in range(4):
+        row, col = divmod(index, 2)
+        # Sample inside the yellow, cyan and magenta bars, away from badges.
+        for x, rgb in [(0.215, (1,1,0)), (0.358, (0,1,1)), (0.64, (1,0,1))]:
+            offset = start + 4*(int((row+.35)*h/2)*w + int((col+x)*w/2))
+            if tuple(int(c > 100) for c in shot[offset:offset+3]) != rgb:
+                break
+        else:
+            visible.append(index + 1)
+    if visible == expected:
+        break
+    if time.monotonic() > deadline:
+        raise SystemExit(f"Test bars visible on {visible}, expected {expected}")
+    time.sleep(.4)
+PY
+}
 # Four independent players on loopback. Keep the private account out of CI.
-launch
-snapshot 08b-home "Live TV" "Sports Mix"
-tap 08b-home "Sports Mix"
-snapshot 08c-picker "India News" "The Correspondent"
-for station in "India News" "Morning Wire" "City Journal" "The Correspondent"; do
-  tap 08c-picker "$station"
-done
-snapshot 08d-selected "4 / 4"
-tap 08d-selected "4 / 4"
+start_mix 08b-home 08c-picker 08d-selected "Multi-live"
 sleep 4
 key DPAD_RIGHT
 sleep .5
@@ -153,6 +189,42 @@ adb exec-out screencap -p > evidence/08e-quad.png
 key DPAD_CENTER
 sleep 1
 adb exec-out screencap -p > evidence/08f-expanded.png
+# A single-connection account must not open extra feeds when focus moves.
+adb shell am force-stop tv.indi.player.preview
+touch "$work/one-stream"
+start_mix 08g-home 08g-picker 08g-selected "One stream"
+wait_for_bars 1
+key DPAD_RIGHT
+sleep 2
+wait_for_bars 1
+adb exec-out screencap -p > evidence/08h-one-stream.png
+diff -u <(echo 'one-stream create_link 1300') "$work/mix.log"
+key DPAD_CENTER
+wait_for_bars 2
+sleep 2
+wait_for_bars 2
+adb exec-out screencap -p > evidence/08i-switched.png
+adb shell am force-stop tv.indi.player.preview
+diff -u <(printf 'one-stream create_link %s\n' 1300 1301) "$work/mix.log"
+rm "$work/one-stream"
+# A rejected fourth media GET must leave the other players intact. Observe
+# beyond both reconnect delays to catch an unwanted automatic retry.
+touch "$work/denied-feed"
+start_mix 08j-home 08j-picker 08j-selected "Multi-live"
+snapshot 08k-denied-feed "HTTP 403"
+sleep 5
+wait_for_bars 1 2 3
+snapshot 08l-stable-grid "HTTP 403"
+python3 - <<'PY'
+import re, xml.etree.ElementTree as ET
+nodes = ET.parse("evidence/08l-stable-grid.xml").iter("node")
+errors = [list(map(int, re.findall(r'\d+', n.get('bounds'))))
+          for n in nodes if 'HTTP 403' in n.get('text', '')]
+assert len(errors) == 1 and errors[0][0] >= 960 and errors[0][1] >= 540, errors
+PY
+adb shell am force-stop tv.indi.player.preview
+test "$(grep -c '^denied-feed HTTP403 1303$' "$work/mix.log")" -eq 1
+rm "$work/denied-feed"
 # Recreate at the taller aspect ratio reported on a folding screen.
 adb shell am force-stop tv.indi.player.preview
 adb shell wm size 1536x1384

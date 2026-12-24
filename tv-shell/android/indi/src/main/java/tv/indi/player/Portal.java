@@ -100,6 +100,50 @@ final class Portal {
     }
     static class Problem extends IOException { Problem(String s){super(s);} }
     static final class Expired extends IOException {}
+    static final class StreamLimit extends IOException {
+        StreamLimit(){super("The provider reported a simultaneous stream limit.");}
+    }
+    volatile int streamLimit=0;
+    // Only explicit positive account limits are meaningful. Zero, a missing
+    // field, a device count or an active session count cannot establish a cap.
+    private static int profileLimit(JSONObject profile){
+        for(JSONObject source:new JSONObject[]{profile,profile.optJSONObject("account"),profile.optJSONObject("user_info")}){
+            if(source==null)continue;
+            for(String field:new String[]{"max_simultaneous_streams","max_streams","max_connections"}){
+                String value=first(source,field);
+                if(!value.matches("[0-9]{1,10}"))continue;
+                try{
+                    int n=Integer.parseInt(value);
+                    if(n>0)return n;
+                }catch(NumberFormatException ignored){/* Out of range. */}
+            }
+        }
+        return 0;
+    }
+    private static boolean streamRefusalText(Object field){
+        if(!(field instanceof String)||((String)field).length()>160)return false;
+        String phrase=((String)field).trim().toLowerCase(Locale.ROOT)
+            .replaceAll("[_\\s-]+"," ").replaceFirst("[.!]+$","");
+        return phrase.matches("(?:too many (?:simultaneous |concurrent |active )?(?:connections|streams)"
+            +"|(?:(?:max|maximum) (?:number of )?)?(?:simultaneous |concurrent )?"
+            +"(?:connections?|streams?) limit (?:has been |is )?(?:reached|exceeded)"
+            +"|(?:max|maximum) (?:number of )?(?:simultaneous |concurrent )?(?:connections|streams)"
+            +" (?:has been |is )?(?:reached|exceeded))");
+    }
+    private static boolean streamRefusal(Object value){
+        if(!(value instanceof JSONObject))return streamRefusalText(value);
+        JSONObject reply=(JSONObject)value;
+        for(String field:new String[]{"error","error_code","code","msg","message"})
+            if(streamRefusalText(reply.opt(field)))return true;
+        return false;
+    }
+    private static boolean streamRefusalBody(String text){
+        if(!text.startsWith("{"))return streamRefusalText(text);
+        try{
+            JSONObject envelope=new JSONObject(text);
+            return streamRefusal(envelope)||streamRefusal(envelope.opt("js"));
+        }catch(JSONException ignored){return false;}
+    }
     volatile String stage="Finding the portal";
     int nextPage;
     private int visibleSeen;
@@ -111,7 +155,7 @@ final class Portal {
         Status(int code){this.code=code;}
     }
     static String explain(Exception e){
-        if(e instanceof Problem||e instanceof InvalidReply)return e.getMessage();
+        if(e instanceof Problem||e instanceof InvalidReply||e instanceof StreamLimit)return e.getMessage();
         if(e instanceof Expired)return "Account authorization failed. Check the MAC and subscription.";
         if(e instanceof Status)return "Portal returned HTTP "+((Status)e).code+". Check the provider address.";
         if(e instanceof javax.net.ssl.SSLException)return "Secure connection failed. Check TV date, time and provider certificate.";
@@ -195,6 +239,10 @@ final class Portal {
                 if(dest.query()==null)dest=dest.newBuilder().encodedQuery(req.url().encodedQuery()).build();
                 req=req.newBuilder().url(dest).build();continue;
             }
+            // Only a specific provider response qualifies. HTTP 403 or 429 alone
+            // may also mean a stale session, missing access or rate limiting.
+            if("create_link".equals(action)&&!res.isSuccessful()&&res.body()!=null
+                    &&streamRefusalBody(res.peekBody(4096).string().trim()))throw new StreamLimit();
             if(res.code()==401||res.code()==403)throw new Expired();
             if(!res.isSuccessful()||res.body()==null)throw new Status(res.code());
             return decoder.read(res.body());
@@ -206,6 +254,7 @@ final class Portal {
         return request(kind,action,body->{
             if(body.source().request(8*1024*1024+1))throw new ResponseTooLarge();
             String s=body.string().trim();
+            if("create_link".equals(action)&&streamRefusalText(s))throw new StreamLimit();
             if(authReply(s))throw new Expired();
             if(s.isEmpty())throw new InvalidReply("The portal sent an empty reply.");
             if(s.startsWith("<"))throw new InvalidReply("The portal returned a web page instead of channel data.");
@@ -213,7 +262,11 @@ final class Portal {
             Object o;
             try{o=new JSONTokener(s).nextValue();}
             catch(JSONException bad){throw new InvalidReply("The portal returned incomplete or invalid JSON.");}
-            if(o instanceof JSONObject && ((JSONObject)o).has("js"))o=((JSONObject)o).get("js");
+            if("create_link".equals(action)&&streamRefusal(o))throw new StreamLimit();
+            if(o instanceof JSONObject && ((JSONObject)o).has("js")){
+                o=((JSONObject)o).get("js");
+                if("create_link".equals(action)&&streamRefusal(o))throw new StreamLimit();
+            }
             if(o instanceof JSONObject){
                 JSONObject j=(JSONObject)o;
                 String err=j.optString("error")+" "+j.optString("msg");
@@ -243,6 +296,7 @@ final class Portal {
         if(j.optInt("status")==2)throw new Problem("This provider requires a second login. This preview supports MAC-based accounts only.");
         if(j.optInt("status")!=0 || (!j.isNull("block_msg")&&!j.optString("block_msg").isEmpty()) || (!j.has("status")&&!j.isNull("msg")&&!j.optString("msg").isEmpty()))
             throw new Problem("The portal declined this device. Check your registered MAC and serial.");
+        streamLimit=profileLimit(j);
     }
     synchronized void renew(String old)throws Exception{
         if(!old.equals(token))return;
@@ -269,7 +323,7 @@ final class Portal {
         for(String url:endpoints(base)){
             if(closed)throw new InterruptedException();
             categoryIndex.clear();lockedGroups.clear();
-            endpoint=url;token="";groups.clear();seen.clear();visibleSeen=0;nextPage=0;total=Integer.MAX_VALUE;
+            endpoint=url;token="";streamLimit=0;groups.clear();seen.clear();visibleSeen=0;nextPage=0;total=Integer.MAX_VALUE;
             stage="Finding the portal   •   Route "+(++index);
             try{
                 JSONArray list;
@@ -531,13 +585,20 @@ final class Portal {
     String resolve(Item item,String ep)throws Exception{
         String src=clean(item.cmd);
         boolean direct=src.startsWith("http")&&!src.matches("(?i)https?://(localhost|127\\.0\\.0\\.1)([:/].*)?");
-        if(ep.isEmpty()&&direct&&item.data.has("use_http_tmp_link")&&item.data.optInt("use_http_tmp_link")==0&&item.data.optInt("use_load_balancing")==0)return src;
+        boolean fallback=ep.isEmpty()&&direct&&item.data.optInt("use_http_tmp_link")==0&&item.data.optInt("use_load_balancing")==0;
+        if(fallback&&item.data.has("use_http_tmp_link"))return src;
         try{
             JSONObject link=(JSONObject)api(item.live()?LIVE:MOVIE,"create_link","cmd",item.cmd,"series",ep,"forced_storage","0","disable_ad","0","download","0");
             String value=clean(link.optString("cmd"));
             if(HttpUrl.parse(value)!=null)return value;
-        }catch(IOException e){if(e instanceof Expired||e instanceof Problem)throw e;}
-        if(ep.isEmpty()&&direct&&item.data.optInt("use_http_tmp_link")==0&&item.data.optInt("use_load_balancing")==0)return src;
+        }catch(IOException e){
+            if(!fallback||e instanceof Expired||e instanceof Problem||e instanceof StreamLimit)throw e;
+            if(e instanceof Status){
+                int code=((Status)e).code;
+                if(code>=400&&code<500&&code!=404&&code!=405)throw e;
+            }
+        }
+        if(fallback)return src;
         throw new Problem("No playable stream returned by the provider.");
     }
 }

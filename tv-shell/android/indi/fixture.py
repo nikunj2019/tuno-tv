@@ -48,6 +48,13 @@ PROGRAMS = ["The Morning Bulletin", "Inside the City", "World Report", "The Pres
             "New Releases", "Studio Stories", "The Directors", "A Night in Mumbai",
             "The Week Ahead", "Lakefront Living", "City Limits", "Around the World"]
 SCOPED = threading.Event()
+LOG_LOCK = threading.Lock()
+
+
+def record(mode, event, channel):
+    # Only test case labels and synthetic channel IDs go into the evidence.
+    with LOG_LOCK, Path("mix.log").open("a") as log:
+        print(mode, event, channel, file=log)
 
 
 @lru_cache(maxsize=32)
@@ -125,13 +132,17 @@ def listing(kind, category, term, page, bulk=False):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         url = urlsplit(self.path)
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
         if url.path=="/bars.mp4":
+            if q.get("case") == "denied-feed" and q.get("channel") == "1303":
+                record("denied-feed", "HTTP403", 1303)
+                self.send_error(403)
+                return
             self.reply((Path(__file__).parent/"test-media"/"bars.mp4").read_bytes(),"video/mp4")
             return
         if url.path.startswith("/poster/"):
             self.reply(poster(int(url.path.split("/")[-1])), "image/png")
             return
-        q = {k: v[0] for k, v in parse_qs(url.query).items()}
         action, kind = q.get("action"), q.get("type")
         authorized = self.headers.get("Authorization") == "Bearer fixture"
         if action == "get_genres" and not authorized:
@@ -148,7 +159,8 @@ class Handler(BaseHTTPRequestHandler):
         elif action == "get_profile":
             if Path("stall").exists():
                 sleep(35)
-            data = dict(status=int(Path("reject").exists()))
+            data = dict(status=int(Path("reject").exists()),
+                        max_connections=1 if Path("one-stream").exists() else 4)
         elif action in ("get_genres", "get_categories") and kind in CATALOG:
             data = [dict(id=g, title=label, count=len(names), number=n+1)
                     for n, (g, (label, names)) in enumerate(CATALOG[kind].items())]
@@ -162,6 +174,12 @@ class Handler(BaseHTTPRequestHandler):
             data = listing(kind, category, q.get("search", ""), max(1, int(q.get("p", "1"))))
         elif action == "create_link":
             data = dict(cmd=f"{ORIGIN}/bars.mp4")
+            for mode in ("one-stream", "denied-feed"):
+                if Path(mode).exists():
+                    channel = int(urlsplit(q["cmd"]).path.rsplit("/", 1)[1])
+                    record(mode, action, channel)
+                    data["cmd"] += f"?case={mode}&channel={channel}"
+                    break
         elif action == "get_short_epg":
             idx = int(q["ch_id"]) % len(PROGRAMS)
             slot = int(time()) // 1800 * 1800

@@ -228,4 +228,69 @@ public class PortalTest {
         send("{'js':{'total_items':7,'data':[{'id':1},{'id':2},{'id':3}]}}");
         assertTrue(p.bulkRemaining().isEmpty());assertEquals(2,p.nextPage);
     }
+
+    @Test public void limitsOnlyFromPositiveProfileValues()throws Exception{
+        assertEquals(0,p.streamLimit);
+        beginGroups();
+        for(String field:new String[]{"max_connections","max_streams","max_simultaneous_streams"}){
+            send("{'js':{'status':0,'"+field+"':'2'}}");
+            p.profile("fixture",false);assertEquals(2,p.streamLimit);
+        }
+        send("{'js':{'status':0,'user_info':{'max_connections':4}}}");
+        p.profile("fixture",false);assertEquals(4,p.streamLimit);
+        send("{'js':{'status':0,'max_devices':1,'active_cons':1,'max_connections':0,'max_streams':-1,'max_simultaneous_streams':1.5}}");
+        p.profile("fixture",false);assertEquals(0,p.streamLimit);
+        send("{'js':{'status':0,'max_streams':'4294967297','max_connections':'unlimited'}}");
+        p.profile("fixture",false);assertEquals(0,p.streamLimit);
+    }
+    @Test public void deniedProfileDoesNotSupplyLimit()throws Exception{
+        beginGroups();
+        send("{'js':{'status':1,'max_connections':1}}");
+        try{p.profile("fixture",false);fail("Blocked profile");}
+        catch(Portal.Problem expected){assertEquals(0,p.streamLimit);}
+    }
+    private Portal.Item linkTarget()throws Exception{
+        send("{'js':[]}");send("{'js':[{'id':1,'cmd':'https://example.org/live'}]}");
+        return p.connect().get(0);
+    }
+    @Test public void explicitLinkRefusalStopsDirectFallback()throws Exception{
+        Portal.Item target=linkTarget();
+        send("{'js':{'error':'MAX_CONNECTIONS_EXCEEDED'}}");
+        send("{'error_code':'stream_limit_reached','js':null}");
+        send("Too many simultaneous streams.");
+        server.enqueue(new MockResponse().setResponseCode(403).setBody("{\"js\":{\"msg\":\"Maximum number of connections reached\"}}"));
+        for(int i=0;i<4;i++){
+            try{p.resolve(target,"");fail("Refusal must propagate");}
+            catch(Portal.StreamLimit expected){assertEquals(0,p.streamLimit);}
+        }
+        assertEquals(6,server.getRequestCount());
+    }
+    @Test public void ordinaryFailuresAndLinkUrlsAreNotStreamLimits()throws Exception{
+        Portal.Item target=linkTarget();
+        send("{'js':{'message':'Too many requests','error':'Connection refused'}}");
+        server.enqueue(new MockResponse().setResponseCode(404).setBody("Unknown action."));
+        send("<html>Stream limit reached</html>");
+        send("{'js':{'error':'max_devices_exceeded'}}");
+        for(int i=0;i<4;i++)assertEquals(target.cmd,p.resolve(target,""));
+        send("{'js':{'cmd':'https://example.org/stream_limit_reached'}}");
+        assertEquals("https://example.org/stream_limit_reached",p.resolve(target,""));
+        assertEquals(0,p.streamLimit);
+    }
+
+    @Test public void linkErrorsRetainHttpStatusWithoutFallback()throws Exception{
+        send("{'js':[]}");send("{'js':[{'id':1,'cmd':'ffmpeg http://localhost/ch/7'}]}");
+        Portal.Item target=p.connect().get(0);
+        server.enqueue(new MockResponse().setResponseCode(502));
+        try{p.resolve(target,"");fail("Expected original link failure");}
+        catch(Portal.Status status){assertEquals(502,status.code);}
+    }
+    @Test public void linkDeniedStatusDoesNotImplyAccountLimitOrUseFallback()throws Exception{
+        Portal.Item target=linkTarget();
+        for(int code:new int[]{402,429,451}){
+            server.enqueue(new MockResponse().setResponseCode(code).setBody("Try later."));
+            try{p.resolve(target,"");fail("No direct fallback permitted");}
+            catch(Portal.Status status){assertEquals(code,status.code);}
+        }
+        assertEquals(0,p.streamLimit);
+    }
 }

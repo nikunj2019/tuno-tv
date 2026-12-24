@@ -8,6 +8,8 @@ import androidx.media3.datasource.*;
 import androidx.media3.exoplayer.*;
 import androidx.media3.exoplayer.source.*;
 import androidx.media3.ui.PlayerView;
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy;
 import androidx.media3.ui.AspectRatioFrameLayout;
 import java.util.*;
 import okhttp3.HttpUrl;
@@ -41,6 +43,34 @@ abstract class Playback extends Tv {
     static boolean same(HttpUrl a,HttpUrl b){
         return a!=null&&b!=null&&a.host().equals(b.host())&&a.port()==b.port()&&a.scheme().equals(b.scheme());
     }
+    boolean oneStream;
+    int playingSlot;
+    boolean useOne(int count){
+        int max=portal.streamLimit;
+        return MixPolicy.useOne(max,count,pref.getBoolean(scope+"mix.one",max==0));
+    }
+    boolean active(Pane p){
+        int index=panes.indexOf(p);
+        return index>=0&&MixPolicy.eligible(oneStream,playingSlot,index);
+    }
+    void launchPlayers(){
+        for(int j=0;j<panes.size();j++){
+            Pane p=panes.get(j);
+            if(!active(p)||p.failed)continue;
+            p.schedule(oneStream?0:j*450);
+        }
+    }
+    void switchOnly(int target){
+        // Release the active decoder and network connection before requesting
+        // another link. Browsing with arrows never opens background streams.
+        oneStream=true;
+        playingSlot=focus=target;
+        expanded=false;
+        for(Pane p:panes)if(!active(p)){p.dispose();p.failed=false;p.tries=0;}
+        Pane selected=panes.get(target);
+        if(selected.player==null){selected.dispose();selected.failed=false;selected.tries=0;selected.schedule(500);}
+        watching();
+    }
     class Pane {
         final Item item;
         final String ep;
@@ -51,6 +81,24 @@ abstract class Playback extends Tv {
         ExoPlayer player;
         int tries,version;
         boolean failed,paused;
+        java.util.concurrent.Future<?> pendingLink;
+        final Runnable stable=()->{if(player!=null&&player.isPlaying())tries=0;};
+        final TextView standby=label("",17,TEXT,true);
+        void present(boolean live,boolean selected){
+            surface.setVisibility(live?View.VISIBLE:View.GONE);
+            error.setVisibility(live?View.VISIBLE:View.GONE);
+            standby.setVisibility(live?View.GONE:View.VISIBLE);
+            if(!live){
+                standby.setBackground(shape(selected?0xff163e43:0xff0e1929,0,0));
+                standby.setText(item.name+"\n"+(item.now.isEmpty()?item.group:item.now)+"\n\n"+(selected?"OK    Switch here":"Standby"));
+            }
+        }
+        void schedule(int delay){
+            final int seq=version;
+            error.setText("Opening  •  "+item.name);
+            if(delay==0)start();
+            else ui.postDelayed(()->{if(front&&seq==version&&active(this))start();},delay);
+        }
         void applyFit(boolean fullSize){
             surface.setResizeMode(fullSize&&videoZoom()?
                 AspectRatioFrameLayout.RESIZE_MODE_ZOOM:AspectRatioFrameLayout.RESIZE_MODE_FIT);
@@ -65,7 +113,10 @@ abstract class Playback extends Tv {
             FrameLayout.LayoutParams b=new FrameLayout.LayoutParams(WRAP,d(32),Gravity.BOTTOM|Gravity.START);
             b.leftMargin=d(12);b.bottomMargin=d(12);frame.addView(badge,b);
             error.setGravity(Gravity.CENTER);error.setSingleLine(false);error.setPadding(d(12),0,d(12),0);
-            frame.addView(error,MATCH,MATCH);video.addView(frame);
+            frame.addView(error,MATCH,MATCH);
+            standby.setSingleLine(false);standby.setMaxLines(5);standby.setGravity(Gravity.CENTER);
+            standby.setPadding(d(20),d(25),d(20),d(18));standby.setVisibility(View.GONE);
+            frame.addView(standby,MATCH,MATCH);badge.bringToFront();video.addView(frame);
         }
         String resumeKey(){return scope+"position."+item.key()+"."+ep;}
         void save(){
@@ -73,48 +124,55 @@ abstract class Playback extends Tv {
                 pref.edit().putLong(resumeKey(),player.getDuration()-player.getCurrentPosition()<3000?0:player.getCurrentPosition()).apply();
         }
         void dispose(){
-            version++;save();
+            version++;ui.removeCallbacks(stable);
+            if(pendingLink!=null){pendingLink.cancel(true);pendingLink=null;}
+            save();
             if(player!=null){surface.setPlayer(null);player.release();player=null;}
         }
         void start(){
+            if(!front||!active(this))return;
             dispose();int seq=version;
             failed=false;error.setText("Opening  •  "+item.name);
-            pool.execute(()->{
+            pendingLink=pool.submit(()->{
                 try{
                     String url=source.resolve(item,ep);
-                    ui.post(()->{if(seq==version&&front)prepare(seq,url);});
-                }catch(Exception e){ui.post(()->{if(seq==version)failure();});}
+                    ui.post(()->{if(seq==version&&front&&active(this))prepare(seq,url);});
+                }catch(Exception e){ui.post(()->{if(seq==version)failure(e);});}
             });
         }
         void prepare(int seq,String url){
             try{
                 DefaultRenderersFactory rf=new DefaultRenderersFactory(Playback.this).setEnableDecoderFallback(true);
                 DefaultLoadControl buffers=new DefaultLoadControl.Builder()
-                    .setBufferDurationsMs(2500,panes.size()>1?6500:20000,900,1500)
-                    .setTargetBufferBytes(panes.size()>1?5*1024*1024:14*1024*1024).build();
+                    .setBufferDurationsMs(2500,panes.size()>1&&!oneStream?6500:20000,900,1500)
+                    .setTargetBufferBytes(panes.size()>1&&!oneStream?5*1024*1024:14*1024*1024).build();
                 player=new ExoPlayer.Builder(Playback.this,rf).setLoadControl(buffers).build();
-                if(panes.size()>1)player.setTrackSelectionParameters(player.getTrackSelectionParameters()
+                if(panes.size()>1&&!oneStream)player.setTrackSelectionParameters(player.getTrackSelectionParameters()
                     .buildUpon().setMaxVideoSize(1280,720).setMaxVideoBitrate(3000000).build());
                 surface.setPlayer(player);
-                player.setVolume(panes.indexOf(this)==focus?1:0);
+                player.setVolume(panes.indexOf(this)==(oneStream?playingSlot:focus)?1:0);
                 player.addListener(new Player.Listener(){
-                    @Override public void onPlayerError(PlaybackException e){if(seq==version)failure();}
+                    @Override public void onPlayerError(PlaybackException e){if(seq==version)failure(e);}
+                    @Override public void onIsPlayingChanged(boolean running){
+                        if(seq!=version)return;
+                        ui.removeCallbacks(stable);
+                        if(running)ui.postDelayed(stable,30000);
+                    }
                     @Override public void onPlaybackStateChanged(int state){
                         if(seq!=version)return;
                         if(state==Player.STATE_READY){
                             error.setText("");
                             if(item.live()&&panes.size()==1)pref.edit().putString(scope+"last",item.id).apply();
-                            ui.postDelayed(()->{if(seq==version)tries=0;},30000);
                         }
                         if(state==Player.STATE_ENDED){
-                            if(item.live())failure();
+                            if(item.live())failure(null);
                             else{save();error.setText("Finished    •    Back to browse");}
                         }
                     }
                 });
                 {
                     // Inject the portal session only for same-origin media requests, never on CDN hops.
-                    okhttp3.OkHttpClient media=new okhttp3.OkHttpClient.Builder()
+                    okhttp3.OkHttpClient media=new okhttp3.OkHttpClient.Builder().retryOnConnectionFailure(panes.size()==1&&pref.getBoolean("retry",true))
                         .addNetworkInterceptor(chain->{
                             okhttp3.Request request=chain.request();
                             if(same(request.url(),HttpUrl.parse(source.endpoint))){
@@ -130,21 +188,65 @@ abstract class Playback extends Tv {
                         .setUserAgent(StalkerIdentity.STALKER_MAG_USER_AGENT);
                     MediaItem.Builder spec=new MediaItem.Builder().setUri(url);
                     if(url.toLowerCase(Locale.ROOT).contains("m3u8"))spec.setMimeType(MimeTypes.APPLICATION_M3U8);
-                    player.setMediaSource(new DefaultMediaSourceFactory(data).createMediaSource(spec.build()));
+                    DefaultMediaSourceFactory factory=new DefaultMediaSourceFactory(data);
+                    // Avoid one retry loop in the source and a second in the UI.
+                    if(panes.size()>1||!pref.getBoolean("retry",true)){
+                        factory.setLoadErrorHandlingPolicy(new DefaultLoadErrorHandlingPolicy(){
+                            @Override public long getRetryDelayMsFor(LoadErrorHandlingPolicy.LoadErrorInfo info){return C.TIME_UNSET;}
+                            @Override public LoadErrorHandlingPolicy.FallbackSelection getFallbackSelectionFor(
+                                LoadErrorHandlingPolicy.FallbackOptions options,LoadErrorHandlingPolicy.LoadErrorInfo info){return null;}
+                        });
+                    }
+                    player.setMediaSource(factory.createMediaSource(spec.build()));
                 }
                 if(!item.live())player.seekTo(pref.getLong(resumeKey(),0));
 
                 player.prepare();player.setPlayWhenReady(!paused);
-            }catch(RuntimeException e){failure();}
+            }catch(RuntimeException e){if(seq==version)failure(e);}
         }
-        void failure(){
+        void failure(Throwable reason){
+            int status=0;
+            boolean limited=false;
+            for(Throwable cause=reason;cause!=null;cause=cause.getCause()){
+                if(cause instanceof Portal.StreamLimit)limited=true;
+                if(cause instanceof Portal.Status)status=((Portal.Status)cause).code;
+                if(cause instanceof HttpDataSource.InvalidResponseCodeException)
+                    status=((HttpDataSource.InvalidResponseCodeException)cause).responseCode;
+                if(cause.getCause()==cause)break;
+            }
+            int code=reason instanceof PlaybackException?((PlaybackException)reason).errorCode:0;
+            limited|=code==PlaybackException.ERROR_CODE_CONCURRENT_STREAM_LIMIT;
+            boolean temporary=false;
+            String label;
+            if(limited)label="Provider reported a stream limit";
+            else if(status!=0){label=MixPolicy.httpText(status);temporary=MixPolicy.retryHttp(status);}
+            else if(reason instanceof Portal.Expired)label="Portal authorization failed";
+            else if(reason instanceof Portal.Problem||reason instanceof Portal.InvalidReply)label="Portal did not supply a usable stream link";
+            else if(code>=4000&&code<5000)label="Video decoder unavailable or unsupported  •  "+code;
+            else if(code>=5000&&code<6000)label="Audio playback failed  •  "+code;
+            else if(code>=3000&&code<4000)label="Unsupported or damaged stream  •  "+code;
+            else if(code>=6000&&code<7000)label="Protected stream error  •  "+code;
+            else if(reason==null){label="Live feed ended";temporary=true;}
+            else if(code==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT||code==PlaybackException.ERROR_CODE_TIMEOUT||reason instanceof java.net.SocketTimeoutException){label="Stream timed out";temporary=true;}
+            else if(code==PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED||code==PlaybackException.ERROR_CODE_IO_UNSPECIFIED||code==PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW||code==0&&reason instanceof java.io.IOException){
+                label="Connection interrupted";temporary=true;
+            }else label=code==0?"Could not open this feed":"Playback error  •  "+code;
             dispose();int seq=version;
-            if(++tries<=2&&pref.getBoolean("retry",true)){
-                error.setText("Reconnecting  •  "+tries+" / 2");
-                ui.postDelayed(()->{if(seq==version&&front)start();},1400L*tries);
+            boolean grid=panes.size()>1;
+            if(MixPolicy.retry(grid,pref.getBoolean("retry",true),temporary,tries)){
+                tries++;
+                error.setText(label+"\nReconnecting  •  "+tries+" / 2");
+                ui.postDelayed(()->{if(seq==version&&front&&active(this))start();},1800L*tries);
             }else{
-                failed=true;error.setText(panes.size()==1?"Stream unavailable    •    OK to retry    •    Back to exit":
-                    "Feed unavailable   •   OK to retry\nCheck stream limit or try two screens");
+                failed=true;
+                error.setText(label+"\n"+(grid&&!oneStream?"Play/Pause  •  One stream      Menu  •  Edit mix":
+                    "OK  •  Retry      Back  •  Return"));
+                if(limited&&grid&&!oneStream){
+                    pref.edit().putBoolean(scope+"mix.one",true).apply();
+                    for(Pane other:panes)if(other!=this&&!other.failed&&other.player==null){
+                        other.dispose();other.failed=true;other.error.setText("Start canceled  •  Provider stream limit\nPlay/Pause  •  One stream");
+                    }
+                }
             }
         }
     }
@@ -155,7 +257,7 @@ abstract class Playback extends Tv {
     void release(){
         cancelJump();
         for(Pane p:panes)p.dispose();
-        panes.clear();video.removeAllViews();focus=0;expanded=false;digits="";
+        panes.clear();video.removeAllViews();oneStream=false;playingSlot=0;focus=0;expanded=false;digits="";
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     void play(Item i,String ep){
@@ -163,11 +265,11 @@ abstract class Playback extends Tv {
         release();panes.add(new Pane(i,ep));begin();
     }
     void mix(List<Item> items){
-        release();for(Item i:items)panes.add(new Pane(i,""));begin();
+        release();oneStream=useOne(items.size());for(Item i:items)panes.add(new Pane(i,""));begin();
     }
     void begin(){
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        watching();if(front)for(Pane p:panes)p.start();
+        watching();if(front)launchPlayers();
     }
     boolean full;
     @Override void clear(Runnable b){
@@ -192,18 +294,20 @@ abstract class Playback extends Tv {
             p.frame.setLayoutParams(lp);p.frame.setVisibility(expanded&&!active?View.GONE:View.VISIBLE);
             p.frame.setForeground(small&&active?shape(0,0,MINT):null);
             p.applyFit(!small);
-            if(p.player!=null)p.player.setVolume(active?1:0);
+            p.present(active(p),active);
+            if(p.player!=null)p.player.setVolume((oneStream?i==playingSlot:active)?1:0);
             p.badge.setMaxWidth(small?bounds.w-d(30):dx(312));
-            p.badge.setText((small&&active?"◉   ":"")+p.item.name);
+            p.badge.setText((oneStream&&small?(i==playingSlot?(p.failed?"":"LIVE   "):""):small&&active?"◉   ":"")+p.item.name);
             p.badge.setBackground(shape(active?MINT:CARD,7,0));p.badge.setTextColor(active?INK:TEXT);
             FrameLayout.LayoutParams badge=(FrameLayout.LayoutParams)p.badge.getLayoutParams();
             badge.gravity=Gravity.START|Gravity.TOP;
             badge.leftMargin=d(small?12:20);badge.topMargin=d(12);badge.bottomMargin=d(18);
-            p.badge.setLayoutParams(badge);p.badge.setVisibility(View.VISIBLE);
+            p.badge.setLayoutParams(badge);p.badge.setVisibility(active(p)?View.VISIBLE:View.GONE);
         }
         Pane selected=panes.get(focus);
         final int mark=page;
-        String actions=multi?"Arrows   Audio      OK   "+(expanded?"Grid":"Expand")+"      Menu   Layout":
+        String actions=oneStream?(expanded?"OK   Grid      Menu   Edit mix":focus==playingSlot?"Arrows   Select      OK   Expand      Menu   Edit mix":"Arrows   Select      OK   Switch      Menu   Edit mix"):
+            multi?"Arrows   Audio      OK   "+(expanded?"Grid":"Expand")+"      Menu   Layout":
             selected.item.live()?"OK   Channels      Hold OK   Search      →   Guide":"OK   "+(selected.paused?"Play":"Pause")+"      ←  →   Seek      Back   Close";
         int x=small?225:341,w=small?510:462,y=vh()>635?vh()-52:small?vh()/2-18:12;
         TextView t=text(actions,x,y,w,36,14,TEXT,true);
@@ -244,11 +348,18 @@ abstract class Playback extends Tv {
         if(panes.isEmpty())return;
         Pane p=panes.get(focus);
         boolean ok=k==23||k==66;
+        if(oneStream&&ok&&playingSlot!=focus){switchOnly(focus);return;}
         if(p.failed&&ok){p.tries=0;p.start();return;}
         if(panes.size()>1){
             if(ok)expanded=!expanded;
             else if(k==82){mixer();return;}
-            else if(k>=19&&k<=22)focus=Grid.move(focus,k,panes.size(),Grid.stacked(windowWidth,windowHeight));
+            else if(k==85&&!oneStream){
+                pref.edit().putBoolean(scope+"mix.one",true).apply();
+                switchOnly(focus);return;
+            }else if(k>=19&&k<=22){
+                if(oneStream)expanded=false;
+                focus=Grid.move(focus,k,panes.size(),Grid.stacked(windowWidth,windowHeight));
+            }
             watching();return;
         }
         if(k==85||k==126||k==127||(!p.item.live()&&ok)){
@@ -290,6 +401,6 @@ abstract class Playback extends Tv {
         for(Pane p:panes)p.dispose();
         super.onStop();
     }
-    @Override protected void onStart(){super.onStart();if(!front){front=true;for(Pane p:panes)p.start();}}
+    @Override protected void onStart(){super.onStart();if(!front){front=true;launchPlayers();}}
     @Override protected void onDestroy(){release();if(portal!=null)portal.close();super.onDestroy();}
 }

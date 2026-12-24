@@ -184,7 +184,7 @@ public final class MainActivity extends Browse {
         TextView[] rows=new TextView[6];
         rows[0]=button("Change portal",34,y+61,403,46,()->setup(""));
         rows[1]=button("Start on last channel     "+(pref.getBoolean("auto",false)?"On":"Off"),34,y+116,403,46,()->toggle("auto",false));
-        rows[2]=button("Auto reconnect     "+(pref.getBoolean("retry",true)?"On":"Off"),34,y+171,403,46,()->toggle("retry",true));
+        rows[2]=button("Auto reconnect (full screen)     "+(pref.getBoolean("retry",true)?"On":"Off"),34,y+171,403,46,()->toggle("retry",true));
         rows[3]=button(videoFitLabel(),34,y+226,403,46,()->{toggleVideoFit();settingsAt(3);});
         rows[4]=button("Forget saved portal and history",34,y+281,403,46,()->{
             screen(this::settings,true);text("Clear all local settings and favorites?",40,174,820,52,30,TEXT,true);
@@ -194,12 +194,12 @@ public final class MainActivity extends Browse {
             });
         });
         rows[5]=button("About Indi TV",34,y+336,403,46,()->{
-            screen(this::settings,false);text("Indi TV   /   0.2.0 preview",40,77,800,56,32,TEXT,true);
+            screen(this::settings,false);text("Indi TV   /   0.2.1 preview",40,77,800,56,32,TEXT,true);
             TextView v=text("Based on IPTVnator  •  4gray/iptvnator\n\n"+getString(R.string.notice),40,140,870,vh()-210,14,SUB,false);
             v.setSingleLine(false);hint("Back   Settings");
         });
         for(TextView t:rows){t.setGravity(Gravity.CENTER_VERTICAL);t.setPadding(d(16),0,0,0);}
-        rows[active].requestFocus();hint("Indi TV  0.2.0     •     Stalker / Ministra");
+        rows[active].requestFocus();hint("Indi TV  0.2.1     •     Stalker / Ministra");
     }
     void toggle(String k,boolean def){pref.edit().putBoolean(k,!pref.getBoolean(k,def)).apply();settingsAt("auto".equals(k)?1:2);}
 
@@ -284,7 +284,18 @@ public final class MainActivity extends Browse {
         release();origin=null;returnTo=null;
         clear(this::home);layer.setBackgroundColor(INK);navigation("mix");selecting=true;redraw=this::mixer;
         text("Sports Mix",31,70,350,44,31,TEXT,true);
-        text("Select feeds",637,75,150,35,18,SUB,true);
+        boolean single=useOne(limit);
+        int cap=portal.streamLimit;
+        String detail=cap>0?"Portal limit   "+cap:"Limit unknown";
+        text(detail,327,75,240,37,15,SUB,false).setGravity(Gravity.END|Gravity.CENTER_VERTICAL);
+        TextView mode=button(single?"One stream":"Multi-live",581,75,189,36,()->{
+            if(MixPolicy.mustUseOne(cap,limit)){
+                say("Your portal reports a limit of "+cap+". Choose fewer screens or use One stream.");return;
+            }
+            pref.edit().putBoolean(scope+"mix.one",!single).apply();mixer();
+        });
+        mode.setOnFocusChangeListener((v,f)->{mode.setBackground(shape(f?MINT:AQUA,8,f?MINT:0xff2f7777));mode.setTextColor(f?INK:MINT);});
+        mode.setTextColor(MINT);mode.setBackground(shape(AQUA,8,0xff2f7777));
         for(int n:new int[]{2,4}){
             TextView size=button(n+" up",n==2?786:862,75,68,36,()->layout(n));
             if(n==limit){
@@ -323,7 +334,7 @@ public final class MainActivity extends Browse {
             v.setTextSize(0,d(15));v.setOnFocusChangeListener((a,f)->update.run());
         }
         update.run();
-        lines("Select a feed here to remove it. Each game uses a separate stream.",646,147+slot*limit,270,51,13,SUB,3,false);
+        lines(single?"One live game. Arrows select a tile. OK switches the stream.":"Each game needs a stream. Choose One stream if feeds disconnect.",646,147+slot*limit,270,51,13,SUB,3,false);
         List<Item> matches=new ArrayList<>();
         ListView lv=rows(matches,32,187,573,vh()-242,false,"mix",i->{
             if(!chosen.remove(i)){
@@ -349,7 +360,8 @@ public final class MainActivity extends Browse {
         ime(filter,lv);refresh.run();updateRows=items->refresh.run();
         observe(filter,()->{mixQuery=filter.getText().toString().trim();refresh.run();lv.setSelection(0);});
         if(!matches.isEmpty())lv.requestFocus();else sports.requestFocus();
-        hint("OK  Select or remove       •       Arrows  Move sound       OK  Expand game       Menu  Edit mix");
+        hint(single?"OK  Select or remove      •      In the grid, OK switches games or expands the current one":
+            "OK  Select or remove      •      In the grid, Play/Pause switches to One stream");
     }
     void layout(int n){limit=n;while(chosen.size()>n)chosen.remove(chosen.size()-1);mixer();}
     void observe(EditText field,Runnable run){
