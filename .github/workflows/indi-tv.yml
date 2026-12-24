@@ -1,0 +1,37 @@
+name: Indi TV APK
+on:
+  push:
+    branches: [indi-tv]
+    paths: ['tv-shell/android/indi/**', '.github/workflows/indi-tv.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Test and assemble
+        working-directory: tv-shell/android
+        run: |
+          bash gradlew :backend:check
+          if [ -f indi/build.gradle ]; then
+            bash gradlew -p indi testDebugUnitTest assembleDebug
+            cp indi/build/outputs/apk/debug/indi-debug.apk Indi-TV.apk
+            "$ANDROID_HOME/build-tools/35.0.0/apksigner" verify --verbose Indi-TV.apk
+            "$ANDROID_HOME/build-tools/35.0.0/aapt" dump badging Indi-TV.apk | head -30
+            sha256sum Indi-TV.apk
+          fi
+      - uses: actions/upload-artifact@v4
+        if: hashFiles('tv-shell/android/Indi-TV.apk') != ''
+        with:
+          name: Indi-TV
+          path: tv-shell/android/Indi-TV.apk
+          if-no-files-found: error
