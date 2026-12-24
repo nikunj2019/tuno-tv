@@ -207,6 +207,14 @@ adb exec-out screencap -p > evidence/08i-switched.png
 adb shell am force-stop tv.indi.player.preview
 diff -u <(printf 'one-stream create_link %s\n' 1300 1301) "$work/mix.log"
 rm "$work/one-stream"
+# Missing provider fields must show unknown, with the cautious default.
+touch "$work/no-limit-field"
+launch
+snapshot 08i-unknown-home "Live TV" "Sports Mix"
+tap 08i-unknown-home "Sports Mix"
+snapshot 08i-unknown-picker "Limit unknown" "One stream"
+adb shell am force-stop tv.indi.player.preview
+rm "$work/no-limit-field"
 # A rejected fourth media GET must leave the other players intact. Observe
 # beyond both reconnect delays to catch an unwanted automatic retry.
 touch "$work/denied-feed"
@@ -222,6 +230,9 @@ errors = [list(map(int, re.findall(r'\d+', n.get('bounds'))))
           for n in nodes if 'HTTP 403' in n.get('text', '')]
 assert len(errors) == 1 and errors[0][0] >= 960 and errors[0][1] >= 540, errors
 PY
+key MEDIA_PLAY_PAUSE
+wait_for_bars 1
+adb exec-out screencap -p > evidence/08m-reduced.png
 adb shell am force-stop tv.indi.player.preview
 test "$(grep -c '^denied-feed HTTP403 1303$' "$work/mix.log")" -eq 1
 rm "$work/denied-feed"

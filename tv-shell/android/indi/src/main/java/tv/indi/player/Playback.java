@@ -54,6 +54,18 @@ abstract class Playback extends Tv {
         return index>=0&&MixPolicy.eligible(oneStream,playingSlot,index);
     }
     void launchPlayers(){
+        // An explicit denial changes the preferred mode even if the last
+        // presentation was multi-live. Reconcile before resuming any sockets.
+        if(panes.size()>1&&!oneStream&&useOne(panes.size())){
+            oneStream=true;
+            int keep=focus;
+            if(panes.get(keep).failed){
+                for(int i=0;i<panes.size();i++)if(!panes.get(i).failed){keep=i;break;}
+            }
+            playingSlot=focus=keep;
+            expanded=false;
+            if(full)watching();
+        }
         for(int j=0;j<panes.size();j++){
             Pane p=panes.get(j);
             if(!active(p)||p.failed)continue;

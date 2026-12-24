@@ -161,6 +161,8 @@ class Handler(BaseHTTPRequestHandler):
                 sleep(35)
             data = dict(status=int(Path("reject").exists()),
                         max_connections=1 if Path("one-stream").exists() else 4)
+            if Path("no-limit-field").exists():
+                data.pop("max_connections")
         elif action in ("get_genres", "get_categories") and kind in CATALOG:
             data = [dict(id=g, title=label, count=len(names), number=n+1)
                     for n, (g, (label, names)) in enumerate(CATALOG[kind].items())]
