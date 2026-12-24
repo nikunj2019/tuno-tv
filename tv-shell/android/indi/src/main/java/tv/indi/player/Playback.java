@@ -8,6 +8,7 @@ import androidx.media3.datasource.*;
 import androidx.media3.exoplayer.*;
 import androidx.media3.exoplayer.source.*;
 import androidx.media3.ui.PlayerView;
+import androidx.media3.ui.AspectRatioFrameLayout;
 import java.util.*;
 import okhttp3.HttpUrl;
 import static tv.indi.player.Portal.*;
@@ -22,7 +23,15 @@ abstract class Playback extends Tv {
     final ArrayList<Pane> panes=new ArrayList<>();
     Item previous;
     String digits="";
-    Runnable jump;
+    Runnable jump,hideControls;
+    List<Item> channelOrder(){return channels;}
+    void leavePlayback(){home();}
+    boolean videoZoom(){return pref.getBoolean("videoZoom",false);}
+    String videoFitLabel(){return "Video size     "+(videoZoom()?"Fill (crop)":"Fit (full picture)");}
+    void toggleVideoFit(){
+        pref.edit().putBoolean("videoZoom",!videoZoom()).apply();
+        for(Pane p:panes)p.applyFit(panes.size()==1||expanded);
+    }
     abstract void home();
     abstract void switcher();
     abstract void search(Runnable back);
@@ -41,16 +50,21 @@ abstract class Playback extends Tv {
         final TextView badge=label("",15,TEXT,true), error=label("",14,TEXT,false);
         ExoPlayer player;
         int tries,version;
-        boolean failed;
+        boolean failed,paused;
+        void applyFit(boolean fullSize){
+            surface.setResizeMode(fullSize&&videoZoom()?
+                AspectRatioFrameLayout.RESIZE_MODE_ZOOM:AspectRatioFrameLayout.RESIZE_MODE_FIT);
+        }
         Pane(Item i,String episode){
             item=i;ep=episode;
-            frame.setBackgroundColor(INK);
+            frame.setBackgroundColor(0xff000000);
+            surface.setShutterBackgroundColor(0xff000000);
             surface.setUseController(false);surface.setFocusable(false);
             frame.addView(surface,MATCH,MATCH);
             badge.setPadding(d(11),0,d(11),0);
             FrameLayout.LayoutParams b=new FrameLayout.LayoutParams(WRAP,d(32),Gravity.BOTTOM|Gravity.START);
             b.leftMargin=d(12);b.bottomMargin=d(12);frame.addView(badge,b);
-            error.setGravity(Gravity.CENTER);error.setSingleLine(false);
+            error.setGravity(Gravity.CENTER);error.setSingleLine(false);error.setPadding(d(12),0,d(12),0);
             frame.addView(error,MATCH,MATCH);video.addView(frame);
         }
         String resumeKey(){return scope+"position."+item.key()+"."+ep;}
@@ -120,7 +134,7 @@ abstract class Playback extends Tv {
                 }
                 if(!item.live())player.seekTo(pref.getLong(resumeKey(),0));
 
-                player.prepare();player.play();
+                player.prepare();player.setPlayWhenReady(!paused);
             }catch(RuntimeException e){failure();}
         }
         void failure(){
@@ -134,13 +148,18 @@ abstract class Playback extends Tv {
             }
         }
     }
+    void cancelJump(){
+        if(jump!=null)ui.removeCallbacks(jump);
+        digits="";jump=null;
+    }
     void release(){
+        cancelJump();
         for(Pane p:panes)p.dispose();
         panes.clear();video.removeAllViews();focus=0;expanded=false;digits="";
         getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
     }
     void play(Item i,String ep){
-        if(!panes.isEmpty()&&panes.get(0).item.live()&&panes.get(0).item!=i)previous=panes.get(0).item;
+        if(!panes.isEmpty()&&panes.get(0).item.live()&&!panes.get(0).item.key().equals(i.key()))previous=panes.get(0).item;
         release();panes.add(new Pane(i,ep));begin();
     }
     void mix(List<Item> items){
@@ -148,46 +167,96 @@ abstract class Playback extends Tv {
     }
     void begin(){
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        watching();for(Pane p:panes)p.start();
+        watching();if(front)for(Pane p:panes)p.start();
     }
     boolean full;
-    @Override void clear(Runnable b){super.clear(b);full=false;}
+    @Override void clear(Runnable b){
+        if(hideControls!=null)ui.removeCallbacks(hideControls);
+        hideControls=null;cancelJump();
+        layer.setOnClickListener(null);layer.setClickable(false);layer.setOnTouchListener(null);
+        layer.setContentDescription(null);
+        for(Pane p:panes)p.badge.setVisibility(View.GONE);
+        super.clear(b);full=false;
+    }
     void watching(){
         if(panes.isEmpty()){home();return;}
-        clear(()->{if(expanded){expanded=false;watching();}else home();});full=true;
-        int n=panes.size();boolean multi=n>1;
+        clear(()->{if(expanded){expanded=false;watching();}else leavePlayback();});
+        full=true;redraw=this::watching;
+        int n=panes.size();
+        boolean multi=n>1,small=multi&&!expanded;
         for(int i=0;i<n;i++){
             Pane p=panes.get(i);boolean active=i==focus;
-            boolean small=multi&&!expanded;
-            int w=small?480:960,h=small?270:540;
-            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(d(w),d(h));
-            if(small){lp.leftMargin=d((i%2)*480);lp.topMargin=d(n==2?135:(i/2)*270);}
+            Grid.Rect bounds=Grid.pane(small?i:0,small?n:1,windowWidth,windowHeight);
+            FrameLayout.LayoutParams lp=new FrameLayout.LayoutParams(bounds.w,bounds.h);
+            lp.leftMargin=bounds.x;lp.topMargin=bounds.y;
             p.frame.setLayoutParams(lp);p.frame.setVisibility(expanded&&!active?View.GONE:View.VISIBLE);
             p.frame.setForeground(small&&active?shape(0,0,MINT):null);
+            p.applyFit(!small);
             if(p.player!=null)p.player.setVolume(active?1:0);
+            p.badge.setMaxWidth(small?bounds.w-d(30):dx(312));
             p.badge.setText((small&&active?"◉   ":"")+p.item.name);
             p.badge.setBackground(shape(active?MINT:CARD,7,0));p.badge.setTextColor(active?INK:TEXT);
-            p.badge.setVisibility(View.VISIBLE);
+            FrameLayout.LayoutParams badge=(FrameLayout.LayoutParams)p.badge.getLayoutParams();
+            badge.gravity=Gravity.START|(small?Gravity.TOP:Gravity.BOTTOM);
+            badge.leftMargin=d(small?12:20);badge.topMargin=d(12);badge.bottomMargin=d(18);
+            p.badge.setLayoutParams(badge);p.badge.setVisibility(View.VISIBLE);
         }
+        Pane selected=panes.get(focus);
         final int mark=page;
-        TextView t=text(multi?"Arrows   Sound      OK   "+(expanded?"Grid":"Expand")+"      Menu   Layout":
-            (panes.get(0).item.live()?"OK   Channels      Hold OK   Search      →   Guide":"OK   Pause / Play       ←  →   Seek       Back   Close"),245,multi&&!expanded&&n==4?252:446,470,36,14,TEXT,true);
-        t.setGravity(Gravity.CENTER);t.setBackground(shape(0xde0b1421,16,0));
-        ui.postDelayed(()->{if(page==mark){t.setVisibility(View.GONE);for(Pane p:panes)p.badge.setVisibility(View.GONE);}},3400);
+        String actions=multi?"Arrows   Audio      OK   "+(expanded?"Grid":"Expand")+"      Menu   Layout":
+            selected.item.live()?"OK   Channels      Hold OK   Search      →   Guide":"OK   "+(selected.paused?"Play":"Pause")+"      ←  →   Seek      Back   Close";
+        int x=small?225:341,w=small?510:462,y=vh()-52;
+        TextView t=text(actions,x,y,w,36,14,TEXT,true);
+        t.setGravity(Gravity.CENTER);t.setBackground(shape(0xe60b1421,10,0));
+        TextView fit=small?null:button(videoZoom()?"Fill (crop)":"Fit",816,y,122,36,()->{
+            toggleVideoFit();watching();
+        });
+        if(fit!=null){
+            fit.setFocusable(false);
+            fit.setContentDescription(videoZoom()?"Show the full picture":"Fill screen and crop edges");
+        }
+        // The unadorned picture is also operable on a touchscreen. Remote keys
+        // still pass through the Activity's dispatcher.
+        final int[] tapped={focus};
+        layer.setOnTouchListener((v,e)->{
+            if(small&&e.getActionMasked()==MotionEvent.ACTION_DOWN){
+                for(int i=0;i<n;i++)if(Grid.pane(i,n,windowWidth,windowHeight).contains(e.getX(),e.getY()))tapped[0]=i;
+            }
+            return false;
+        });
+        layer.setContentDescription(small?"Select audio or expand channel":
+            multi?"Return to grid":selected.item.live()?"Browse channels":"Play or pause");
+        layer.setOnClickListener(v->{
+            if(!full||page!=mark)return;
+            if(small&&focus!=tapped[0]){focus=tapped[0];watching();}
+            else press(KeyEvent.KEYCODE_DPAD_CENTER);
+        });
+        layer.setFocusable(false);
+        hideControls=()->{
+            if(page!=mark)return;
+            t.setVisibility(View.GONE);
+            if(fit!=null)fit.setVisibility(View.GONE);
+            for(Pane p:panes)p.badge.setVisibility(View.GONE);
+        };
+        if(!selected.paused)ui.postDelayed(hideControls,2600);
     }
     void press(int k){
+        if(panes.isEmpty())return;
         Pane p=panes.get(focus);
         boolean ok=k==23||k==66;
         if(p.failed&&ok){p.tries=0;p.start();return;}
         if(panes.size()>1){
             if(ok)expanded=!expanded;
             else if(k==82){mixer();return;}
-            else if(k>=19&&k<=22)focus=Grid.move(focus,k,panes.size());
+            else if(k>=19&&k<=22)focus=Grid.move(focus,k,panes.size(),Grid.stacked(windowWidth,windowHeight));
             watching();return;
         }
         if(k==85||k==126||k==127||(!p.item.live()&&ok)){
-            if(p.player!=null){if(k==127||(k!=126&&p.player.isPlaying()))p.player.pause();else p.player.play();
-                watching();p.badge.setText((p.player.isPlaying()?"Playing":"Paused")+"    •    "+p.player.getCurrentPosition()/1000+"s");}
+            if(p.player!=null){
+                p.paused=k==127||(k!=126&&p.player.getPlayWhenReady());
+                p.player.setPlayWhenReady(!p.paused);
+                watching();p.badge.setText((p.paused?"Paused":"Playing")+"    •    "+p.player.getCurrentPosition()/1000+"s");
+            }
             return;
         }
         if(!p.item.live()){
@@ -196,11 +265,19 @@ abstract class Playback extends Tv {
         }
         if(ok)switcher();
         else if(k==19||k==20||k==166||k==167){
-            int n=channels.size();play(channels.get((channels.indexOf(p.item)+(k==19||k==166?1:-1)+n)%n),"");
+            List<Item> order=channelOrder();
+            int size=order.size();
+            if(size==0){say("No channels in this group");return;}
+            int pos=-1;
+            for(int i=0;i<size;i++)if(order.get(i).key().equals(p.item.key())){pos=i;break;}
+            int step=k==19||k==166?1:-1;
+            if(pos<0&&step<0)pos=0;
+            play(order.get((pos+step+size)%size),"");
         }else if(k==21&&previous!=null)play(previous,"");
         else if(k==22)openGuide(p.item);
         else if(k==82)star(p.item);
         else if(k>=7&&k<=16){
+            if(hideControls!=null)ui.removeCallbacks(hideControls);
             digits+=k-7;p.badge.setText(digits);p.badge.setVisibility(View.VISIBLE);
             if(jump!=null)ui.removeCallbacks(jump);
             jump=()->{String num=digits;digits="";if(!full||!panes.contains(p))return;
@@ -208,7 +285,11 @@ abstract class Playback extends Tv {
             ui.postDelayed(jump,900);
         }
     }
-    @Override protected void onStop(){front=false;for(Pane p:panes)p.dispose();super.onStop();}
+    @Override protected void onStop(){
+        front=false;cancelJump();
+        for(Pane p:panes)p.dispose();
+        super.onStop();
+    }
     @Override protected void onStart(){super.onStart();if(!front){front=true;for(Pane p:panes)p.start();}}
     @Override protected void onDestroy(){release();if(portal!=null)portal.close();super.onDestroy();}
 }

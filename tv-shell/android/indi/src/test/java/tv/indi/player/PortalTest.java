@@ -110,4 +110,122 @@ public class PortalTest {
         send("{'js':{'data':[{'id':9,'name':'Bulk'}]}}");
         assertEquals("Bulk",p.connect().get(0).name);assertEquals(0,p.nextPage);
     }
+    private void beginGroups()throws Exception{
+        send("{'js':[{'id':'*','title':'All'},{'id':8,'title':'Hindi'},{'id':2,'title':'Hindi'},{'id':'9','title':'Hidden','censored':1}]}");
+        send("{'js':[{'id':1,'name':'News','tv_genre_id':2},{'id':2,'tv_genre_id':9}]}");
+        assertEquals(1,p.connect().size());
+        server.takeRequest();server.takeRequest();
+    }
+    @Test public void liveGroupsAvailableBeforeBackgroundFill()throws Exception{
+        send("Authorization failed. 75");send("{'js':{'token':'x'}}");send("{'js':{'status':0}}");
+        send("{'js':[{'id':'8','title':'Hindi'},{'id':42,'title':'Gujarati'}]}");
+        send("{'js':{'total_items':100,'data':[{'id':1,'name':'News','tv_genre_id':8}]}}");
+        p.connect();for(int i=0;i<5;i++)server.takeRequest();
+        assertEquals(Arrays.asList("8","42"),new ArrayList<>(p.categories(Portal.LIVE).keySet()));
+        send("{'js':{'total_items':'41','max_page_items':'14','data':[{'id':36,'name':'Music','tv_genre_id':'42'}]}}");
+        Portal.Page page=p.listing(Portal.LIVE,"42","Music",3);
+        assertEquals("Gujarati",page.items.get(0).group);assertEquals("42",page.items.get(0).categoryId);
+        assertEquals(41,page.total);assertFalse(page.hasMore);
+        okhttp3.HttpUrl url=server.takeRequest().getRequestUrl();
+        assertEquals("42",url.queryParameter("category"));assertEquals("42",url.queryParameter("genre"));
+        assertEquals("Music",url.queryParameter("search"));assertEquals("3",url.queryParameter("p"));
+        assertEquals(2,p.nextPage);assertEquals(100,p.total);assertEquals(1,p.seen.size());
+    }
+    @Test public void preserveOrderDuplicateLabelsAndRestrictions()throws Exception{
+        beginGroups();
+        assertEquals(Arrays.asList("8","2"),new ArrayList<>(p.categories(Portal.LIVE).keySet()));
+        assertTrue(p.listing(Portal.LIVE,"9","",1).items.isEmpty());
+        assertEquals(2,server.getRequestCount());
+    }
+    @Test public void independentLibraryCategoriesAndPosterResolution()throws Exception{
+        beginGroups();
+        send("{'js':{'data':[{'id':8,'title':'Drama'},{'id':3,'title':'Comedy'}]}}");
+        send("{'js':[{'category_id':'8','category_name':'Mystery'}]}");
+        assertEquals("Drama",p.categories(Portal.MOVIE).get("8"));
+        assertEquals("Mystery",p.categories(Portal.SERIES).get("8"));
+        assertEquals("Drama",p.categories(Portal.MOVIE).get("8"));
+        for(String kind:new String[]{"vod","series"}){
+            okhttp3.HttpUrl url=server.takeRequest().getRequestUrl();
+            assertEquals("get_categories",url.queryParameter("action"));assertEquals(kind,url.queryParameter("type"));
+        }
+        send("{'js':{'total_items':3,'max_page_items':2,'data':[{'id':'7','cover':'null','screenshot_uri':'/pics/A B.jpg'},{'id':6,'locked':true}]}}");
+        Portal.Page page=p.listing(Portal.MOVIE,"8","A & B",1);
+        assertEquals(3,page.total);assertTrue(page.hasMore);assertEquals(1,page.items.size());
+        assertEquals(server.url("/pics/A%20B.jpg").toString(),page.items.get(0).art);
+        assertEquals("Drama",page.items.get(0).group);
+        okhttp3.HttpUrl url=server.takeRequest().getRequestUrl();
+        assertEquals("8",url.queryParameter("category"));assertEquals("0",url.queryParameter("genre"));
+        assertEquals("A & B",url.queryParameter("search"));
+        send("{'js':[{'id':7,'category_id':8,'logo':'//cdn.example/cover.jpg'}]}");
+        Portal.Item series=p.listing(Portal.SERIES,"8","",1).items.get(0);
+        assertEquals("Mystery",series.group);assertEquals("http://cdn.example/cover.jpg",series.art);
+        assertNull(server.takeRequest().getRequestUrl().queryParameter("genre"));
+    }
+    @Test public void artIgnoresCredentialsAndNonWebUris()throws Exception{
+        org.json.JSONObject d=new org.json.JSONObject();
+        d.put("cover","file:///unsafe");d.put("screenshot_uri","https://name:secret@example.test/img");
+        d.put("logo","data:image/png;base64,abcd");d.put("poster_url","pics/jpg");
+        assertEquals(server.url("/pics/jpg").toString(),Portal.artwork(server.url("/"),d));
+    }
+    private void startBulk()throws Exception{
+        send("Authorization failed. 75");send("{'js':{'token':'x'}}");send("{'js':{'status':0}}");
+        send("{'js':[{'id':'8','title':'Hindi'}]}");
+        send("{'js':{'total_items':3,'data':[{'id':1,'tv_genre_id':8}]}}");
+        p.connect();
+    }
+    @Test public void streamBulkWithDedupAndLockedFiltering()throws Exception{
+        startBulk();
+        send("{'js':{'data':[{'id':1},{'id':2,'name':'News','tv_genre_id':8,'cmd':'ffmpeg a','unused':['ignore']},{'id':2},{'id':3,'locked':1}]}}");
+        List<Portal.Item> items=p.bulkRemaining();
+        assertEquals(1,items.size());assertEquals("Hindi",items.get(0).group);assertEquals("ffmpeg a",items.get(0).cmd);
+        assertFalse(items.get(0).data.has("unused"));assertEquals(0,p.nextPage);
+    }
+    @Test public void partialBulkPreservesCursor()throws Exception{
+        startBulk();
+        send("{'js':{'data':[{'id':1},{'id':2}]}}");
+        assertTrue(p.bulkRemaining().isEmpty());assertEquals(2,p.nextPage);assertEquals(1,p.seen.size());
+        send("{'js':{'total_items':3,'data':[{'id':2},{'id':3}]}}");
+        assertEquals(2,p.more().size());assertEquals(0,p.nextPage);
+    }
+    @Test public void malformedBulkLeavesCursor()throws Exception{
+        startBulk();send("{'js':{'data':[{'id':1},{'id':2},{'id':3}]}");
+        try{p.bulkRemaining();fail("Truncated JSON cannot be committed");}
+        catch(java.io.IOException expected){assertEquals(2,p.nextPage);assertEquals(1,p.seen.size());}
+    }
+    @Test public void largeCatalogStreamsWithoutRetainingNoise()throws Exception{
+        startBulk();
+        p.total=6731;
+        char[] noise=new char[1300];
+        Arrays.fill(noise,'x');
+        okio.Buffer payload=new okio.Buffer().writeUtf8("{\"js\":{\"data\":[");
+        String blob=new String(noise);
+        for(int i=1;i<=p.total;i++){
+            if(i!=1)payload.writeUtf8(",");
+            payload.writeUtf8("{\"id\":").writeDecimalLong(i)
+                .writeUtf8(",\"tv_genre_id\":8,\"name\":\"News\",\"cmd\":\"ffmpeg station\",\"unused\":\"")
+                .writeUtf8(blob).writeUtf8("\"}");
+        }
+        payload.writeUtf8("]}}");assertTrue(payload.size()>8*1024*1024);
+        server.enqueue(new MockResponse().setBody(payload));
+        List<Portal.Item> items=p.bulkRemaining();
+        assertEquals(6730,items.size());assertEquals("6731",items.get(items.size()-1).id);
+        assertEquals("Hindi",items.get(0).group);assertFalse(items.get(0).data.has("unused"));
+        assertEquals(0,p.nextPage);
+    }
+
+    @Test public void providerCountsPlaceholderAndRestrictedRows()throws Exception{
+        startBulk();
+        send("{'js':{'total_items':'5','data':[{'id':1},{'id':2,'name':'Music','tv_genre_id':'8','cur_playing':'Song Show'},{'id':3},{'id':4,'censored':1}]}}");
+        List<Portal.Item> items=p.bulkRemaining();
+        assertEquals(2,items.size());assertEquals(3,p.total);assertEquals(0,p.nextPage);
+        assertEquals("Song Show",items.get(0).now);assertTrue(items.get(0).matches("Hindi Show"));
+        send("{'js':{'data':[{'id':'2','name':'Music','tv_genre_id':8}]}}");
+        Portal.Item same=p.listing(Portal.LIVE,"8","",1).items.get(0);
+        assertEquals(items.get(0),same);assertEquals(items.get(0).hashCode(),same.hashCode());
+    }
+    @Test public void partialDeclaredListDoesNotReplaceCursor()throws Exception{
+        startBulk();
+        send("{'js':{'total_items':7,'data':[{'id':1},{'id':2},{'id':3}]}}");
+        assertTrue(p.bulkRemaining().isEmpty());assertEquals(2,p.nextPage);
+    }
 }

@@ -4,9 +4,9 @@ A native Android TV and Fire OS remote interface built on IPTVnator's Stalker re
 
 Use your provider's registered MAC and portal URL. The app opens the configured portal automatically. No subscription or broadcast content is included. The optional local asset portal.json sets the initial portal. Never commit any personal configuration or signing keys. Clearing saved data suppresses defaults until a reinstall or app data reset. Use HTTPS where available. Cleartext HTTP connections are unencrypted.
 
-- Press OK while watching to browse channels. Use left and right to move between groups, Menu to favorite, and Back to close.
+- Press OK while watching to browse channels. Left returns to the searchable group list. Right or OK opens the selected group. Press Menu to favorite a channel. Back returns to your previous view.
 - Hold OK to search. Live matches include current cached programs. The first movie and series results come from provider search.
 - Sports Mix accepts two or four distinct channels. Use arrows for audio, OK for full screen and Menu to edit. Multiple live feeds require enough simultaneous connections, bandwidth and video decoders. Expansion keeps other streams connected.
-- Movies and series have basic catalog lists and episode support. Some portals require an additional login or vendor-specific features beyond this MAC-based preview.
+- Browse posters and portal-defined groups for movies and series. When the portal has no separate series list, shows are drawn from Video Club groups. Use Settings to switch from Fit to Fill if you prefer a cropped picture on non-widescreen displays. Some portals require an additional login or vendor-specific features beyond this MAC-based preview.
 
 The automated smoke check uses an Android emulator with synthetic listings. Test real portal compatibility, hardware codecs and remote behavior on each target device.

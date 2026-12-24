@@ -1,30 +1,144 @@
-"""Loopback-only mock Stalker server for the disposable emulator."""
+"""Loopback-only Stalker responses for emulator tests. No real streams or accounts."""
 import json
+import math
+import struct
+import threading
+import zlib
+from functools import lru_cache
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from time import sleep
+from time import sleep, time
 from urllib.parse import parse_qs, urlsplit
+
+ORIGIN = "http://127.0.0.1:18764"
+# Page one deliberately contains no Hindi News channels. The rail must derive
+# its groups from get_genres, independently of the paginated live results.
+LIVE = {
+    11: ("HINDI NEWS", ["Savera Hindi", "Samay 24", "Udaan News", "Raahi Live",
+                        "Metro Hindi", "Nayi Disha", "Nagar 24", "Samvad", "Naya Din"]),
+    12: ("GUJARATI", ["Rang Gujarat", "Kutch Life", "Surat Now", "Aapnu Gujarat", "Lok Geet"]),
+    13: ("ENGLISH NEWS", ["India News", "Morning Wire", "City Journal", "The Correspondent"]),
+    14: ("SPORTS | CRICKET", ["India Cricket", "Pitchside", "Beyond the Oval", "The Wicket"]),
+    15: ("HINDI CINEMA", ["India Cinema", "Gulab HD", "Bollywood Nights", "Indigo Films"]),
+    16: ("ENGLISH USA", ["East Coast", "Lakeview", "Skyline USA", "American Trails"]),
+    17: ("PUNJABI", ["Apna Punjab", "Chandigarh Live", "Golden Fields"]),
+    18: ("TAMIL", ["Tamil One", "Chennai Coast", "Southern Sky"]),
+    19: ("MARATHI", ["Maharashtra Today", "Mumbai Bay", "Raag Marathi"]),
+    20: ("SPORTS | FOOTBALL", ["Match Room", "Stadium South", "Extra Time"]),
+    21: ("MUSIC", ["India Beats", "Desi Radio", "Sunset Sessions"]),
+    22: ("GUJARATI 24X7", ["Garba Nights", "Rang Manch", "Gujarat Express"]),
+}
+MOVIES = {
+    71: ("HINDI MOVIES | LATEST", ["Monsoon Road", "Amber Sky", "Harbour Lights", "Nadi",
+                                  "The Last Ferry", "Gulshan", "After Dawn", "Midnight Kite"]),
+    72: ("HINDI DUB | SOUTH", ["Southern Lights", "Distant Rain", "Finding Blue"]),
+    73: ("GUJARATI MOVIES", ["Kutch Diary", "Summer in Surat", "Saffron Fields"]),
+    74: ("ENGLISH MOVIES", ["Wild Circuit", "Night Crossing", "Rooftop Season"]),
+    75: ("PUNJABI MOVIES", ["The Golden Way", "First Harvest"]),
+    76: ("DOCUMENTARY", ["Across India", "Rivers of Gujarat"]),
+}
+SERIES = {
+    91: ("HINDI SERIES", ["Nine Letters", "From the Hills", "New Neighbours", "Yellow House"]),
+    92: ("GUJARATI SERIES", ["Mango Season", "Across the Salt"]),
+    93: ("ENGLISH SERIES", ["The Lens", "Second Draft", "Coast to Coast"]),
+}
+CATALOG = {"itv": LIVE, "vod": MOVIES, "series": SERIES}
+PROGRAMS = ["The Morning Bulletin", "Inside the City", "World Report", "The Press Room",
+            "At the Crease", "Matchday Live", "Evening Scorecard", "Innings Break",
+            "New Releases", "Studio Stories", "The Directors", "A Night in Mumbai",
+            "The Week Ahead", "Lakefront Living", "City Limits", "Around the World"]
+SCOPED = threading.Event()
+
+
+@lru_cache(maxsize=32)
+def poster(seed):
+    """Deterministic abstract PNG test patterns for artwork loading, no external assets."""
+    def chunk(tag, body):
+        return struct.pack(">I", len(body)) + tag + body + struct.pack(">I", zlib.crc32(tag + body))
+
+    palettes = [
+        (0x261949, 0xfa704c, 0xffdc87), (0x28315b, 0x4cbbbd, 0xfff7c0),
+        (0x47214d, 0xff7790, 0xfde3c7), (0x14345a, 0x7393f4, 0xabe8ff),
+        (0x6a2428, 0xef995e, 0xf8edba), (0x153830, 0x67c6a0, 0xf6edac),
+    ]
+    sky, horizon, sun = (n.to_bytes(3, "big") for n in palettes[seed % len(palettes)])
+    w, h = 200, 300
+    rows = bytearray()
+    cx, cy = 48 + seed * 29 % 104, 90 + seed * 17 % 66
+    ridges = [[145 + j*30 + int(24*math.sin((x+seed*40+j*100)/33) +
+                                  10*math.cos((x+seed*12)/14)) for x in range(w)] for j in range(4)]
+    hills = [bytes(int(c*m) for c in sky) for m in (1.7, 1.2, .85, .55)]
+    for y in range(h):
+        rows.append(0)
+        tone = min(1., y/192)
+        color = bytes(int(a*(1-tone) + b*tone) for a, b in zip(sky, horizon))
+        for x in range(w):
+            pixel = sun if (x-cx)**2 + (y-cy)**2 < 38**2 else color
+            for ridge, ink in zip(ridges, hills):
+                if y > ridge[x]:
+                    pixel = ink
+            rows.extend(pixel)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+
+
+def listing(kind, category, term, page, bulk=False):
+    entries = []
+    for group, (_, names) in CATALOG[kind].items():
+        for index, name in enumerate(names):
+            uid = group * 100 + index
+            item = dict(id=uid, name=name, category_id=group, cmd=f"{ORIGIN}/media/{uid}")
+            if kind == "itv":
+                item.update(tv_genre_id=group, number=len(entries)+101,
+                            logo=f"{ORIGIN}/poster/{uid % 29}")
+            else:
+                item.update(screenshot_uri=f"{ORIGIN}/poster/{uid % 29}", year=2026,
+                            description="An original fixture for checking the catalog layout.")
+                if kind == "series":
+                    item.update(is_series=1, series=[1, 2, 3])
+            entries.append(item)
+    if kind == "itv":
+        entries = entries[14:] + entries[:14]
+    else:
+        # Make the scoped movie title distinguishable from the All page.
+        entries = entries[-4:] + entries[:-4]
+    if category not in ("", "*", "0"):
+        entries = [e for e in entries if str(e["category_id"]) == category]
+        if kind == "itv" and category == "11":
+            if Path("hold-sync").exists():
+                Path("live-filter-used").touch()
+            SCOPED.set()
+        if kind == "vod" and category == "71":
+            Path("movie-filter-used").touch()
+    elif kind == "itv" and page > 1 and Path("hold-sync").exists():
+        # Delay pages individually below the socket timeout, across multiple
+        # pages, until the test has chosen the missing language group.
+        SCOPED.wait(6)
+    if term:
+        entries = [e for e in entries if term.casefold() in e["name"].casefold()]
+    if bulk:
+        return dict(total_items=len(entries), data=entries)
+    start = (page-1)*14
+    return dict(total_items=len(entries), max_page_items=14, data=entries[start:start+14])
 
 
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        q = parse_qs(urlsplit(self.path).query)
-        action = q.get("action", [""])[0]
+        url = urlsplit(self.path)
+        if url.path.startswith("/poster/"):
+            self.reply(poster(int(url.path.split("/")[-1])), "image/png")
+            return
+        q = {k: v[0] for k, v in parse_qs(url.query).items()}
+        action, kind = q.get("action"), q.get("type")
         authorized = self.headers.get("Authorization") == "Bearer fixture"
         if action == "get_genres" and not authorized:
-            # Stock Stalker challenge is a text response with HTTP 200.
-            body = b"Authorization failed. 75"
-            self.send_response(200)
-            self.send_header("Content-Type", "text/html; charset=UTF-8")
-            self.send_header("Content-Length", str(len(body)))
-            self.end_headers()
-            self.wfile.write(body)
+            self.reply(b"Authorization failed. 75", "text/html; charset=UTF-8")
             return
         if action != "handshake" and not authorized:
             self.send_error(401)
             return
-        if Path("slow").exists() and action in ("handshake","get_profile","get_genres","get_ordered_list"):
-            sleep(8)  # Under the 9s read timeout. Four sequential calls exceed 30s.
+        if Path("slow").exists() and action in ("handshake", "get_profile", "get_genres", "get_ordered_list"):
+            sleep(8)  # Four requests exceed the launch deadline, each below the socket timeout.
         data = []
         if action == "handshake":
             data = dict(token="fixture", random="testing")
@@ -32,25 +146,34 @@ class Handler(BaseHTTPRequestHandler):
             if Path("stall").exists():
                 sleep(35)
             data = dict(status=int(Path("reject").exists()))
-        elif action == "get_genres":
-            data = [dict(id=1,title="Sports")]
-        elif action == "get_ordered_list" and q["type"] == ["itv"]:
-            second = q["p"] == ["2"]
-            if second:
-                sleep(7)
-            data = dict(total_items=5, data=[
-                dict(id=i, number=i, tv_genre_id=1, cmd="http://127.0.0.1:18764/live",
-                     name="India News" if i == 5 else f"Sports {i}")
-                for i in ([5] if second else range(1,5))])
-        body = json.dumps(dict(js=data)).encode()
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
+        elif action in ("get_genres", "get_categories") and kind in CATALOG:
+            data = [dict(id=g, title=label, count=len(names), number=n+1)
+                    for n, (g, (label, names)) in enumerate(CATALOG[kind].items())]
+        elif action == "get_all_channels":
+            if not Path("hold-sync").exists() or SCOPED.wait(6):
+                data = listing("itv", "*", "", 1, bulk=True)
+        elif action == "get_ordered_list" and kind in CATALOG:
+            category = q.get("genre") if kind == "itv" else None
+            if not category or category == "*":
+                category = q.get("category", "*")
+            data = listing(kind, category, q.get("search", ""), max(1, int(q.get("p", "1"))))
+        elif action == "get_short_epg":
+            idx = int(q["ch_id"]) % len(PROGRAMS)
+            slot = int(time()) // 1800 * 1800
+            data = [dict(name=PROGRAMS[(idx+i) % len(PROGRAMS)], start_timestamp=slot+i*1800,
+                         stop_timestamp=slot+(i+1)*1800, duration=1800) for i in range(2)]
+        self.reply(json.dumps(dict(js=data)).encode(), "application/json")
+
+    def reply(self, body, mime):
         try:
+            self.send_response(200)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
             self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError):
             pass  # The test intentionally cancels pending requests.
 
 
-ThreadingHTTPServer(("127.0.0.1", 18764), Handler).serve_forever()
+if __name__ == "__main__":
+    ThreadingHTTPServer(("127.0.0.1", 18764), Handler).serve_forever()

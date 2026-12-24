@@ -22,13 +22,36 @@ abstract class Tv extends Activity {
     int page=0;
     Runnable back;
     float scale;
-    @Override public void onCreate(Bundle b){
-        super.onCreate(b);
-        scale=Math.min(getResources().getDisplayMetrics().widthPixels/960f,getResources().getDisplayMetrics().heightPixels/540f);
+    int windowWidth,windowHeight;
+    Runnable redraw;
+    private void viewport(int width,int height){
+        windowWidth=Math.max(1,width);
+        windowHeight=Math.max(1,height);
+        scale=Math.min(windowWidth/960f,windowHeight/540f);
+    }
+    int vw(){return 960;}
+    int vh(){return Grid.logicalHeight(windowWidth,windowHeight);}
+    // Absolute horizontal placements span an ultrawide window. Fonts, icons and
+    // vertical dimensions keep their natural scale so no text is stretched.
+    int dx(int n){return n<0?n:Math.round(windowWidth*n/960f);}
+    @Override public void onCreate(Bundle state){
+        super.onCreate(state);
+        getWindow().getDecorView().setSystemUiVisibility(5894);
+        android.util.DisplayMetrics initial=getResources().getDisplayMetrics();
+        viewport(initial.widthPixels,initial.heightPixels);
         pref=getSharedPreferences("preferences",MODE_PRIVATE);
         root=new FrameLayout(this);root.setBackgroundColor(INK);
         root.addView(video=new FrameLayout(this),MATCH,MATCH);
         root.addView(layer=new FrameLayout(this),MATCH,MATCH);
+        // Resource metrics are an estimate before layout. The window can also
+        // resize without recreating the Activity (foldables and multi-window).
+        root.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            int w=r-l,h=b-t;
+            if(w<=0||h<=0||(windowWidth==w&&windowHeight==h))return;
+            viewport(w,h);
+            Runnable render=redraw;
+            if(render!=null)later(page,()->{if(redraw==render)render.run();});
+        });
         setContentView(root);
     }
     @Override public void onWindowFocusChanged(boolean f){
@@ -37,8 +60,10 @@ abstract class Tv extends Activity {
     }
     int d(int n){return n<0?n:Math.round(scale*n);}
     void box(ViewGroup parent,View v,int x,int y,int w,int h){
-        FrameLayout.LayoutParams l=new FrameLayout.LayoutParams(d(w),d(h));
-        l.leftMargin=d(x);l.topMargin=d(y);parent.addView(v,l);
+        boolean wide=parent==layer;
+        int width=wide&&w>0&&w!=h?dx(x+w)-dx(x):d(w);
+        FrameLayout.LayoutParams l=new FrameLayout.LayoutParams(width,d(h));
+        l.leftMargin=wide?dx(x):d(x);l.topMargin=d(y);parent.addView(v,l);
     }
     GradientDrawable shape(int color,int radius,int border){
         GradientDrawable g=new GradientDrawable();g.setColor(color);g.setCornerRadius(d(radius));
@@ -84,7 +109,7 @@ abstract class Tv extends Activity {
         box(layer,v,x,y,w,h);
     }
     void clear(Runnable onBack){
-        page++;back=onBack;
+        page++;back=onBack;redraw=null;
         ((InputMethodManager)getSystemService(INPUT_METHOD_SERVICE)).hideSoftInputFromWindow(root.getWindowToken(),0);
         layer.removeAllViews();layer.setBackgroundColor(0);
     }
@@ -97,7 +122,7 @@ abstract class Tv extends Activity {
         TextClock clock=new TextClock(this);clock.setTextColor(TEXT);clock.setTextSize(0,d(16));
         clock.setGravity(Gravity.END|Gravity.CENTER_VERTICAL);box(layer,clock,808,16,116,36);
     }
-    void hint(String s){text(s,36,491,895,32,14,SUB,false);}
+    void hint(String s){text(s,36,vh()-49,888,32,14,SUB,false);}
     void say(String s){Toast.makeText(this,s,Toast.LENGTH_SHORT).show();}
     void later(int mark,Runnable task){ui.post(()->{if(page==mark&&!isFinishing()&&!isDestroyed())task.run();});}
     @Override public void onBackPressed(){if(back!=null)back.run();else finish();}

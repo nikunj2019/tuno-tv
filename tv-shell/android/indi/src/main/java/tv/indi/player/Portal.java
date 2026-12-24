@@ -6,35 +6,103 @@ import okhttp3.*;
 import java.io.*;
 import java.util.*;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.ConcurrentHashMap;
+import com.google.gson.stream.JsonReader;
+import com.google.gson.stream.JsonToken;
 
 final class Portal {
     static final String LIVE="itv", MOVIE="vod", SERIES="series";
+    static String first(JSONObject row,String... keys){
+        if(row!=null)for(String key:keys){
+            Object v=row.opt(key);
+            if(!(v instanceof String || v instanceof Number))continue;
+            String val=v.toString().trim();
+            if(!val.isEmpty()&&!"null".equalsIgnoreCase(val)&&!"undefined".equalsIgnoreCase(val))return val;
+        }
+        return "";
+    }
+    // Stalker serves relative artwork from the portal origin, not from server/load.php.
+    // This is an image URL only. Never attach the account cookie or the playback token.
+    static String artwork(HttpUrl origin,JSONObject row){
+        for(String key:ART_KEYS){
+            String path="info".equals(key)?first(row.optJSONObject("info"),"movie_image"):first(row,key);
+            if(path.isEmpty()||path.equals("-")||path.equals("0")||path.indexOf('\\')>=0)continue;
+            HttpUrl dest=origin==null?HttpUrl.parse(path):origin.resolve(path);
+            if(dest==null||!dest.username().isEmpty()||!dest.password().isEmpty())continue;
+            return dest.toString();
+        }
+        return "";
+    }
+    static final String[] ART_KEYS={"cover","screenshot_uri","logo","poster_url","movie_image","info"};
     static final class Item {
-        final String id,name,type,num,group,cmd,art,description;
+        final String id,name,type,num,categoryId,group,cmd,art,description;
         final JSONObject data;
+        private final String searchable;
+        private final Object liveCatalog;
         volatile String now="",next="";
-        Item(String type, JSONObject d, Map<String,String> groups){
+        Item(String type,JSONObject d,Map<String,String> groups){this(type,d,groups,null,"");}
+        Item(String type,JSONObject d,Map<String,String> groups,HttpUrl origin,String category){
             data=d; this.type=type;
-            id=d.optString("id"); name=d.optString("name",d.optString("title","Untitled"));
-            num=d.optString("number","");
-            String g=d.optString("tv_genre_id",d.optString("category_id"));
-            group=groups.containsKey(g)?groups.get(g):d.optString("genre",live()?"Other":type.equals(MOVIE)?"Movie":"Series");
-            cmd=d.optString("cmd","");
-            art=d.optString("screenshot_uri",d.optString("logo",d.optString("cover","")));
-            description=d.optString("description",d.optString("descr",d.optString("year")));
+            liveCatalog=live()?groups:null;
+            id=first(d,"id");
+            String title=first(d,"name","title");
+            name=title.isEmpty()?"Untitled":title;
+            num=first(d,"number");
+            String raw=first(d,"tv_genre_id","category_id","genre_id");
+            categoryId=raw.isEmpty()&&!"*".equals(category)?category:raw;
+            String label=groups.get(categoryId);
+            if(label==null)label=first(d,"genre","category_name");
+            group=!label.isEmpty()?label:live()?"Other":type.equals(MOVIE)?"Movie":"Series";
+            cmd=first(d,"cmd");
+            art=artwork(origin,d);
+            description=first(d,"description","descr","year");
+            if(live())now=first(d,"cur_playing");
+            searchable=(num+" "+name+" "+group+" "+first(d,"actors")).toLowerCase(Locale.ROOT);
         }
         boolean live(){return LIVE.equals(type);}
         String key(){return type+"."+id;}
+        // A category request can return a new instance of a live channel
+        // already loaded by the same portal. Episodes can share a movie ID.
+        @Override public boolean equals(Object other){
+            if(this==other)return true;
+            if(!live()||id.isEmpty()||!(other instanceof Item))return false;
+            Item rhs=(Item)other;
+            return liveCatalog==rhs.liveCatalog&&id.equals(rhs.id);
+        }
+        @Override public int hashCode(){
+            return live()&&!id.isEmpty()?31*System.identityHashCode(liveCatalog)+id.hashCode():System.identityHashCode(this);
+        }
+        private static final ThreadLocal<String[]> terms=new ThreadLocal<>();
+        private static final ThreadLocal<String> lastQuery=new ThreadLocal<>();
         boolean matches(String query){
-            String all=(num+" "+name+" "+group+" "+now+" "+next+" "+data.optString("actors")).toLowerCase(Locale.ROOT);
-            for(String word:query.trim().toLowerCase(Locale.ROOT).split("\\s+")) if(!all.contains(word)) return false;
+            if(query.isEmpty())return true;
+            if(!query.equals(lastQuery.get())){
+                terms.set(query.toLowerCase(Locale.ROOT).split("\\s+"));
+                lastQuery.set(query);
+            }
+            String current=now,upcoming=next,epg=null;
+            for(String word:terms.get()){
+                if(searchable.contains(word))continue;
+                if(current.isEmpty()&&upcoming.isEmpty())return false;
+                if(epg==null)epg=(current+" "+upcoming).toLowerCase(Locale.ROOT);
+                if(!epg.contains(word))return false;
+            }
             return true;
+        }
+    }
+    static final class Page {
+        final List<Item> items;
+        final int total;
+        final boolean hasMore;
+        Page(List<Item> items,int total,boolean hasMore){
+            this.items=items;this.total=total;this.hasMore=hasMore;
         }
     }
     static class Problem extends IOException { Problem(String s){super(s);} }
     static final class Expired extends IOException {}
     volatile String stage="Finding the portal";
     int nextPage;
+    private int visibleSeen;
     int total=Integer.MAX_VALUE;
     final Set<String> seen=new HashSet<>();
     static final class ResponseTooLarge extends IOException {}
@@ -57,6 +125,10 @@ final class Portal {
         .readTimeout(9,TimeUnit.SECONDS).callTimeout(12,TimeUnit.SECONDS)
         .followRedirects(false).followSslRedirects(false).build();
     final String mac, base, serial;
+    final HttpUrl origin;
+    private final Map<String,Map<String,String>> categoryIndex=new ConcurrentHashMap<>();
+    private final Map<String,Set<String>> lockedGroups=new ConcurrentHashMap<>();
+    private final Object vodLoad=new Object(),seriesLoad=new Object();
     volatile String endpoint,token="";
     volatile boolean closed;
     final Map<String,String> groups=new LinkedHashMap<>();
@@ -64,6 +136,7 @@ final class Portal {
         HttpUrl u=HttpUrl.parse(url);
         if(u==null||!u.username().isEmpty()||!u.password().isEmpty()||u.query()!=null||u.fragment()!=null)
             throw new Problem("Enter the full HTTP or HTTPS portal address without a query.");
+        origin=u.resolve("/");
         this.mac=mac.trim().toUpperCase(Locale.ROOT).replace('-',':');
         if(!this.mac.matches("([A-F0-9]{2}:){5}[A-F0-9]{2}"))throw new Problem("Enter six pairs of MAC digits separated by colons.");
         this.serial=serial.trim();
@@ -99,7 +172,8 @@ final class Portal {
     static final class InvalidReply extends IOException {
         InvalidReply(String reason){super(reason);}
     }
-    Object call(String kind,String action,String... extra)throws Exception{
+    private interface BodyDecoder<T> { T read(ResponseBody body)throws Exception; }
+    private <T> T request(String kind,String action,BodyDecoder<T> decoder,String... extra)throws Exception{
         if(closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
         Map<String,String> p=new LinkedHashMap<>();
         p.put("type",kind);p.put("action",action);
@@ -123,8 +197,15 @@ final class Portal {
             }
             if(res.code()==401||res.code()==403)throw new Expired();
             if(!res.isSuccessful()||res.body()==null)throw new Status(res.code());
-            if(res.body().source().request(8*1024*1024+1))throw new ResponseTooLarge();
-            String s=res.body().string().trim();
+            return decoder.read(res.body());
+        }
+        }
+        throw new Status(302);
+    }
+    Object call(String kind,String action,String... extra)throws Exception{
+        return request(kind,action,body->{
+            if(body.source().request(8*1024*1024+1))throw new ResponseTooLarge();
+            String s=body.string().trim();
             if(authReply(s))throw new Expired();
             if(s.isEmpty())throw new InvalidReply("The portal sent an empty reply.");
             if(s.startsWith("<"))throw new InvalidReply("The portal returned a web page instead of channel data.");
@@ -141,9 +222,7 @@ final class Portal {
             if("get_genres".equals(action)&&(Boolean.FALSE.equals(o)||JSONObject.NULL.equals(o)))throw new Expired();
             if(!(o instanceof JSONObject||o instanceof JSONArray))throw new InvalidReply("The portal returned an unsupported data format.");
             return o;
-        }
-        }
-        throw new Status(302);
+        },extra);
     }
     // The Stalker API requires this legacy digest for interoperability.
     String prehash() throws Exception {
@@ -189,17 +268,15 @@ final class Portal {
         int index=0;
         for(String url:endpoints(base)){
             if(closed)throw new InterruptedException();
-            endpoint=url;token="";groups.clear();seen.clear();nextPage=0;total=Integer.MAX_VALUE;
+            categoryIndex.clear();lockedGroups.clear();
+            endpoint=url;token="";groups.clear();seen.clear();visibleSeen=0;nextPage=0;total=Integer.MAX_VALUE;
             stage="Finding the portal   •   Route "+(++index);
             try{
                 JSONArray list;
                 try{list=rows(call(LIVE,"get_genres"));}
                 catch(Expired e){renew("");stage="Loading channel groups";list=rows(api(LIVE,"get_genres"));}
                 catch(JSONException e){renew("");stage="Loading channel groups";list=rows(api(LIVE,"get_genres"));}
-                for(int i=0;i<list.length();i++){
-                    JSONObject g=list.optJSONObject(i);
-                    if(g!=null)groups.put(g.optString("id"),g.optString("title",g.optString("name")));
-                }
+                groups.putAll(indexCategories(LIVE,list));
                 return initialChannels();
             }catch(Problem|InterruptedException|javax.net.ssl.SSLException|java.net.UnknownHostException e){
                 throw e;
@@ -238,10 +315,93 @@ final class Portal {
             catch(Exception e){
                 if(failure==null||paged){failure=e;failedAt=stage;}
             }
-            nextPage=0;seen.clear();total=Integer.MAX_VALUE;
+            nextPage=0;seen.clear();visibleSeen=0;total=Integer.MAX_VALUE;
         }
         if(failure!=null){stage=failedAt;throw failure;}
         throw new Problem("The portal returned no playable channels. Check your subscription.");
+    }
+
+    // A full lineup can exceed the ordinary 8 MiB response ceiling. Stream and
+    // discard all but the fields needed by the browser, retaining the first page
+    // and its cursor until a complete, coherent replacement has been received.
+    private static final int MAX_CHANNELS=30000;
+    private static final long BULK_BYTES=48L*1024*1024;
+    private static final class Bulk {
+        final Set<String> ids=new HashSet<>();
+        final List<Item> extra=new ArrayList<>();
+        int declared=-1,rows,chars;
+    }
+    List<Item> bulkRemaining()throws Exception{
+        if(nextPage==0||closed||total>MAX_CHANNELS)return Collections.emptyList();
+        Bulk bulk=request(LIVE,"get_all_channels",body->{
+            if(body.contentLength()>BULK_BYTES)throw new ResponseTooLarge();
+            okio.Source limited=new okio.ForwardingSource(body.source()){
+                long remaining=BULK_BYTES;
+                @Override public long read(okio.Buffer sink,long bytes)throws IOException{
+                    long n=super.read(sink,Math.min(bytes,remaining+1));
+                    if(n>0&&(remaining-=n)<0)throw new ResponseTooLarge();
+                    return n;
+                }
+            };
+            Bulk result=new Bulk();
+            try(JsonReader json=new JsonReader(new InputStreamReader(okio.Okio.buffer(limited).inputStream(),"UTF-8"))){
+                readBulk(json,result,0);
+                if(json.peek()!=JsonToken.END_DOCUMENT)throw new InvalidReply("Incomplete channel list.");
+            }
+            return result;
+        });
+        if(closed||Thread.currentThread().isInterrupted())throw new InterruptedException();
+        // Some servers count an extra placeholder in the bulk total. Tolerate
+        // that one extra only if the paginated total and all known IDs are met.
+        if(bulk.ids.size()<total||bulk.declared>bulk.ids.size()+1||!bulk.ids.containsAll(seen))
+            return Collections.emptyList();
+        // Publish only after successful validation. Any exception or incomplete
+        // response leaves more() positioned on the first missing page.
+        total=visibleSeen+bulk.extra.size();
+        seen.clear();
+        nextPage=0;
+        return bulk.extra;
+    }
+    private void readBulk(JsonReader json,Bulk bulk,int depth)throws Exception{
+        if(depth>2)throw new InvalidReply("Unknown channel list format.");
+        if(json.peek()==JsonToken.BEGIN_OBJECT){
+            json.beginObject();
+            while(json.hasNext()){
+                String key=json.nextName();
+                if(key.equals("js")||key.equals("data"))readBulk(json,bulk,depth+1);
+                else if(key.equals("total_items")&&(json.peek()==JsonToken.NUMBER||json.peek()==JsonToken.STRING))
+                    bulk.declared=json.nextInt();
+                else json.skipValue();
+            }
+            json.endObject();return;
+        }
+        if(json.peek()!=JsonToken.BEGIN_ARRAY)throw new InvalidReply("No bulk channel data.");
+        json.beginArray();
+        while(json.hasNext()){
+            if(closed||Thread.currentThread().isInterrupted())throw new InterruptedException();
+            if(++bulk.rows>MAX_CHANNELS)throw new ResponseTooLarge();
+            if(json.peek()!=JsonToken.BEGIN_OBJECT){json.skipValue();continue;}
+            JSONObject row=new JSONObject();
+            json.beginObject();
+            while(json.hasNext()){
+                String key=json.nextName();
+                if(!BULK_KEYS.contains(key)){json.skipValue();continue;}
+                switch(json.peek()){
+                    case BOOLEAN:row.put(key,json.nextBoolean());break;
+                    case NUMBER:case STRING:
+                        String value=json.nextString();
+                        if(value.length()>32768||(bulk.chars+=value.length())>8*1024*1024)throw new ResponseTooLarge();
+                        row.put(key,value);break;
+                    default:json.skipValue();
+                }
+            }
+            json.endObject();
+            String id=first(row,"id");
+            if(id.isEmpty()||!bulk.ids.add(id)||seen.contains(id))continue;
+            Item item=item(LIVE,row,"*");
+            if(item!=null)bulk.extra.add(item);
+        }
+        json.endArray();
     }
 
     // Only page one is on the startup path. Stop on repeated pages and on provider totals.
@@ -264,29 +424,100 @@ final class Portal {
             int reported=((JSONObject)page).optInt("total_items",-1);
             if(reported>0)total=reported;
         }
-        nextPage=(newIds==0||seen.size()>=total||seen.size()>=30000)?0:nextPage+1;
+        visibleSeen+=result.size();
+        nextPage=(newIds==0||seen.size()>=total||seen.size()>=MAX_CHANNELS)?0:nextPage+1;
         return result;
     }
-    static final String[] LIVE_KEYS={"id","name","title","number","tv_genre_id","category_id","genre","cmd","logo","use_http_tmp_link","use_load_balancing"};
-    boolean add(Map<String,Item> out,JSONArray rows,String kind)throws Exception{
-        int n=out.size();
+    private static boolean restricted(JSONObject row){
+        return row.optInt("censored")==1||row.optInt("locked")==1
+            ||row.optBoolean("censored")||row.optBoolean("locked");
+    }
+    private Map<String,String> indexCategories(String kind,JSONArray rows){
+        Map<String,String> index=new LinkedHashMap<>();
+        Set<String> hidden=new HashSet<>();
         for(int i=0;i<rows.length();i++){
             JSONObject row=rows.optJSONObject(i);
-            if(row==null||!row.has("id")||row.optInt("censored")==1||row.optInt("locked")==1)continue;
+            String id=first(row,"id","category_id","genre_id");
+            if(id.isEmpty()||id.equals("*"))continue;
+            if(restricted(row)){hidden.add(id);index.remove(id);continue;}
+            String label=first(row,"title","name","category_name");
+            if(!label.isEmpty()&&!hidden.contains(id))index.put(id,label);
+        }
+        lockedGroups.put(kind,Collections.unmodifiableSet(hidden));
+        Map<String,String> snapshot=Collections.unmodifiableMap(index);
+        categoryIndex.put(kind,snapshot);
+        return snapshot;
+    }
+    // Category identity is (connection, type, provider ID). Duplicate or translated
+    // titles are distinct categories. Always retain the order sent by the portal.
+    Map<String,String> categories(String kind)throws Exception{
+        if(closed)throw new InterruptedException();
+        if(LIVE.equals(kind))return Collections.unmodifiableMap(groups);
+        synchronized(MOVIE.equals(kind)?vodLoad:seriesLoad){
+            Map<String,String> cached=categoryIndex.get(kind);
+            if(cached!=null)return cached;
+            JSONArray all=rows(api(kind,"get_categories"));
+            if(closed)throw new InterruptedException();
+            return indexCategories(kind,all);
+        }
+    }
+    private boolean hidden(String type,String id){
+        Set<String> locked=lockedGroups.get(type);
+        return locked!=null&&locked.contains(id);
+    }
+    private static final String[] LIVE_KEYS={"id","name","title","number","tv_genre_id","category_id","genre_id",
+        "genre","category_name","cmd","cur_playing","logo","screenshot_uri","cover","poster_url","use_http_tmp_link","use_load_balancing"};
+    private static final Set<String> BULK_KEYS=new HashSet<>(Arrays.asList(LIVE_KEYS));
+    static{BULK_KEYS.add("locked");BULK_KEYS.add("censored");}
+    private Item item(String type,JSONObject row,String selected){
+        if(row==null||first(row,"id").isEmpty()||restricted(row))return null;
+        Map<String,String> index=categoryIndex.get(type);
+        if(index==null)index=Collections.emptyMap();
+        Item item=new Item(type,row,index,origin,selected);
+        return hidden(type,item.categoryId)?null:item;
+    }
+    void add(Map<String,Item> out,JSONArray rows,String kind)throws Exception{
+        add(out,rows,kind,"*");
+    }
+    private void add(Map<String,Item> out,JSONArray rows,String kind,String category)throws Exception{
+        for(int i=0;i<rows.length();i++){
+            JSONObject row=rows.optJSONObject(i);
+            if(row==null||restricted(row))continue;
             if(LIVE.equals(kind)){
                 JSONObject slim=new JSONObject();
                 for(String k:LIVE_KEYS)if(!row.isNull(k))slim.put(k,row.get(k));
                 row=slim;
             }
-            Item item=new Item(kind,row,kind.equals(LIVE)?groups:Collections.emptyMap());
-            out.put(item.key(),item);
+            Item item=item(kind,row,category);
+            if(item!=null)out.put(item.key(),item);
         }
-        return out.size()>n;
+    }
+    // A scoped request is independent of the global nextPage, seen and total.
+    Page listing(String kind,String category,String query,int page)throws Exception{
+        if(page<1)throw new IllegalArgumentException("Expected a one-based page");
+        String selected=category==null||category.isEmpty()?"*":category;
+        if(hidden(kind,selected))return new Page(Collections.emptyList(),0,false);
+        List<String> args=new ArrayList<>(Arrays.asList("category",selected,"p",Integer.toString(page)));
+        if(LIVE.equals(kind))Collections.addAll(args,"genre",selected,"sortby","number");
+        if(MOVIE.equals(kind))Collections.addAll(args,"genre","0");
+        if(query!=null&&!query.trim().isEmpty())Collections.addAll(args,"search",query.trim());
+        Object response=api(kind,"get_ordered_list",args.toArray(new String[0]));
+        JSONArray data=rows(response);
+        JSONObject meta=response instanceof JSONObject?(JSONObject)response:null;
+        int count=meta==null?-1:meta.optInt("total_items",-1);
+        int size=meta==null?0:meta.optInt("max_page_items",0);
+        if(count==0&&data.length()>0)count=-1;
+        Map<String,Item> out=new LinkedHashMap<>();
+        add(out,data,kind,selected);
+        boolean more=data.length()>0;
+        if(size>0&&data.length()<size)more=false;
+        if(count>=0&&(long)page*Math.max(size,data.length())>=count)more=false;
+        return new Page(new ArrayList<>(out.values()),count,more);
     }
     List<Item> catalog(String kind,String term,int page,String movie)throws Exception{
-        List<String> args=new ArrayList<>(Arrays.asList("category","*","p",""+page,"sortby","added"));
-        if(!term.isEmpty()){args.add("search");args.add(term);}
-        if(!movie.isEmpty()){args.add("movie_id");args.add(movie);}
+        if(movie.isEmpty())return listing(kind,"*",term,page).items;
+        List<String> args=new ArrayList<>(Arrays.asList("category","*","p",""+page,"sortby","added","movie_id",movie));
+        if(!term.isEmpty())Collections.addAll(args,"search",term);
         Map<String,Item> out=new LinkedHashMap<>();
         add(out,rows(api(kind,"get_ordered_list",args.toArray(new String[0]))),kind);
         return new ArrayList<>(out.values());
