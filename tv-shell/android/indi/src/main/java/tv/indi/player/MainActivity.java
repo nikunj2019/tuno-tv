@@ -210,11 +210,11 @@ public final class MainActivity extends Playback {
             });
         });
         button("About Indi TV",40,392,392,45,()->{
-            screen(this::settings,false);text("Indi TV   /   0.1.1 preview",40,77,800,56,32,TEXT,true);
+            screen(this::settings,false);text("Indi TV   /   0.1.2 preview",40,77,800,56,32,TEXT,true);
             TextView v=text("Based on IPTVnator  •  4gray/iptvnator\n\n"+getString(R.string.notice),40,140,870,330,14,SUB,false);
             v.setSingleLine(false);hint("Back   Settings");
         });
-        hint("Preview 0.1.1   •   "+channels.size()+" channels   •   "+"Stalker / Ministra");
+        hint("Preview 0.1.2   •   "+channels.size()+" channels   •   "+"Stalker / Ministra");
     }
     void toggle(String k,boolean def){pref.edit().putBoolean(k,!pref.getBoolean(k,def)).apply();settings();}
 

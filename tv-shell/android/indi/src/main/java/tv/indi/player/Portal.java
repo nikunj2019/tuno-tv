@@ -43,7 +43,7 @@ final class Portal {
         Status(int code){this.code=code;}
     }
     static String explain(Exception e){
-        if(e instanceof Problem)return e.getMessage();
+        if(e instanceof Problem||e instanceof InvalidReply)return e.getMessage();
         if(e instanceof Expired)return "Account authorization failed. Check the MAC and subscription.";
         if(e instanceof Status)return "Portal returned HTTP "+((Status)e).code+". Check the provider address.";
         if(e instanceof javax.net.ssl.SSLException)return "Secure connection failed. Check TV date, time and provider certificate.";
@@ -89,6 +89,16 @@ final class Portal {
         h.put("Referer",endpoint.replaceFirst("(server/load|portal)\\.php$","c/"));
         return h;
     }
+    // Match IPTVnator's stock Stalker replies including the optional numeric counter.
+    // A substring in an HTML error page must never start authentication.
+    static boolean authReply(String body){
+        String value=body.trim();
+        return value.length()<=64 && value.matches(
+            "(?i)(?:authorization\\s+failed[.!]*(?:\\s+[0-9]+)?|(?:access\\s+denied|unauthorized(?:\\s+request)?|not_valid_token)[.!]*)");
+    }
+    static final class InvalidReply extends IOException {
+        InvalidReply(String reason){super(reason);}
+    }
     Object call(String kind,String action,String... extra)throws Exception{
         if(closed || Thread.currentThread().isInterrupted()) throw new InterruptedException();
         Map<String,String> p=new LinkedHashMap<>();
@@ -100,7 +110,6 @@ final class Portal {
         for(int hop=0;hop<3;hop++){
         if(closed)throw new InterruptedException();
         Call request=http.newCall(req);
-        if(action.equals("get_genres"))request.timeout().timeout(5,TimeUnit.SECONDS);
         try(Response res=request.execute()){
             if(res.isRedirect()){
                 String location=res.header("Location");
@@ -116,16 +125,21 @@ final class Portal {
             if(!res.isSuccessful()||res.body()==null)throw new Status(res.code());
             if(res.body().source().request(8*1024*1024+1))throw new ResponseTooLarge();
             String s=res.body().string().trim();
-            if(s.matches("(?i)(authorization failed|access denied|unauthorized( request)?|not_valid_token)\\.?"))throw new Expired();
-            Object o=new JSONTokener(s).nextValue();
+            if(authReply(s))throw new Expired();
+            if(s.isEmpty())throw new InvalidReply("The portal sent an empty reply.");
+            if(s.startsWith("<"))throw new InvalidReply("The portal returned a web page instead of channel data.");
+            if(!s.startsWith("{")&&!s.startsWith("["))throw new InvalidReply("The portal sent unrecognized text instead of data.");
+            Object o;
+            try{o=new JSONTokener(s).nextValue();}
+            catch(JSONException bad){throw new InvalidReply("The portal returned incomplete or invalid JSON.");}
             if(o instanceof JSONObject && ((JSONObject)o).has("js"))o=((JSONObject)o).get("js");
             if(o instanceof JSONObject){
                 JSONObject j=(JSONObject)o;
                 String err=j.optString("error")+" "+j.optString("msg");
-                if(err.matches("(?i).*(not_valid_token|authorization failed|unauthorized|access denied).*"))throw new Expired();
+                if(err.matches("(?i).*(not_valid_token|invalid token|auth failed|authorization failed|unauthorized|access denied).*"))throw new Expired();
             }
             if("get_genres".equals(action)&&(Boolean.FALSE.equals(o)||JSONObject.NULL.equals(o)))throw new Expired();
-            if(!(o instanceof JSONObject||o instanceof JSONArray))throw new IOException();
+            if(!(o instanceof JSONObject||o instanceof JSONArray))throw new InvalidReply("The portal returned an unsupported data format.");
             return o;
         }
         }
@@ -138,12 +152,12 @@ final class Portal {
         for(byte x:digest)result.append(String.format(Locale.ROOT,"%02x",x&255));
         return result.toString();
     }
-    void profile(String nonce)throws Exception{
+    void profile(String nonce,boolean invalidToken)throws Exception{
         stage="Checking your account";
         JSONObject metrics=new JSONObject().put("mac",mac).put("model","MAG250").put("type","STB").put("random",nonce);
         Object result=call("stb","get_profile","hd","1","stb_type","MAG250","auth_second_step","0","num_banks","2",
             "hw_version","1.7-BD-00","image_version","218","client_type","STB","video_out","hdmi",
-            "not_valid_token","0","metrics",metrics.toString(),"prehash",prehash(),
+            "not_valid_token",invalidToken?"1":"0","metrics",metrics.toString(),"prehash",prehash(),
             "ver","ImageDescription: 0.2.18-r14-pub-250; ImageDate: Fri Jan 15 15:20:44 EET 2016; PORTAL version: 5.6.0; API Version: JS API version: 328; STB API version: 134; Player Engine version: 0x566");
         if(!(result instanceof JSONObject))throw new Problem("The provider did not return a profile.");
         JSONObject j=(JSONObject)result;
@@ -158,7 +172,7 @@ final class Portal {
         JSONObject j=(JSONObject)call("stb","handshake","token","", "prehash",prehash());
         token=j.optString("token");
         if(j.isNull("token")||token.isEmpty())throw new Expired();
-        try{profile(j.optString("random",UUID.randomUUID().toString().replace("-","")));}
+        try{profile(j.optString("random",UUID.randomUUID().toString().replace("-","")),j.optInt("not_valid")==1);}
         catch(Exception e){token="";throw e;}
     }
     Object api(String type,String action,String... args)throws Exception{
@@ -186,17 +200,7 @@ final class Portal {
                     JSONObject g=list.optJSONObject(i);
                     if(g!=null)groups.put(g.optString("id"),g.optString("title",g.optString("name")));
                 }
-                stage="Loading live channels";
-                LinkedHashMap<String,Item> channels=new LinkedHashMap<>();
-                try{add(channels,rows(api(LIVE,"get_all_channels")),LIVE);}
-                catch(InterruptedException|Problem|Expired e){throw e;}
-                catch(Exception unsupported){/* Fetch a small first page below. */}
-                if(!channels.isEmpty())return new ArrayList<>(channels.values());
-                stage="Loading the first channel page";
-                nextPage=1;
-                List<Item> first=more();
-                if(!first.isEmpty())return first;
-                throw new Problem("The portal returned no playable channels. Check your subscription.");
+                return initialChannels();
             }catch(Problem|InterruptedException|javax.net.ssl.SSLException|java.net.UnknownHostException e){
                 throw e;
             }catch(Exception e){
@@ -209,6 +213,35 @@ final class Portal {
         stage=failedAt;
         if(failure!=null)throw failure;
         throw new Problem("No portal response.");
+    }
+
+    // A full portal can have a lineup much larger than the TV's response limit.
+    // Request a bounded page first. Simple panels retain their bulk-first behavior.
+    List<Item> initialChannels()throws Exception{
+        boolean pagedFirst=!token.isEmpty();
+        Exception failure=null;
+        String failedAt="";
+        for(int attempt=0;attempt<2;attempt++){
+            boolean paged=attempt==0?pagedFirst:!pagedFirst;
+            stage=paged?"Loading the first channel page":"Loading live channels";
+            try{
+                if(paged){
+                    nextPage=1;
+                    List<Item> first=more();
+                    if(!first.isEmpty())return first;
+                }else{
+                    Map<String,Item> batch=new LinkedHashMap<>();
+                    add(batch,rows(api(LIVE,"get_all_channels")),LIVE);
+                    if(!batch.isEmpty())return new ArrayList<>(batch.values());
+                }
+            }catch(InterruptedException|Problem|Expired|javax.net.ssl.SSLException e){throw e;}
+            catch(Exception e){
+                if(failure==null||paged){failure=e;failedAt=stage;}
+            }
+            nextPage=0;seen.clear();total=Integer.MAX_VALUE;
+        }
+        if(failure!=null){stage=failedAt;throw failure;}
+        throw new Problem("The portal returned no playable channels. Check your subscription.");
     }
 
     // Only page one is on the startup path. Stop on repeated pages and on provider totals.

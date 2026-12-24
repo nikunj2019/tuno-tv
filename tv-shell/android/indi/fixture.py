@@ -10,7 +10,20 @@ class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         q = parse_qs(urlsplit(self.path).query)
         action = q.get("action", [""])[0]
-        if Path("slow").exists() and action in ("handshake","get_profile","get_all_channels","get_ordered_list"):
+        authorized = self.headers.get("Authorization") == "Bearer fixture"
+        if action == "get_genres" and not authorized:
+            # Stock Stalker challenge is a text response with HTTP 200.
+            body = b"Authorization failed. 75"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=UTF-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if action != "handshake" and not authorized:
+            self.send_error(401)
+            return
+        if Path("slow").exists() and action in ("handshake","get_profile","get_genres","get_ordered_list"):
             sleep(8)  # Under the 9s read timeout. Four sequential calls exceed 30s.
         data = []
         if action == "handshake":
@@ -20,9 +33,6 @@ class Handler(BaseHTTPRequestHandler):
                 sleep(35)
             data = dict(status=int(Path("reject").exists()))
         elif action == "get_genres":
-            if self.headers.get("Authorization") != "Bearer fixture":
-                self.send_error(401)
-                return
             data = [dict(id=1,title="Sports")]
         elif action == "get_ordered_list" and q["type"] == ["itv"]:
             second = q["p"] == ["2"]

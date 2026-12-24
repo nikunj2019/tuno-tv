@@ -25,7 +25,7 @@ public class PortalTest {
     }
     @Test public void full()throws Exception{
         send("Authorization failed.");send("{'js':{'token':'fixture'}}");send("{'js':{'status':0}}");
-        send("{'js':[]}");send("{'js':{'data':[]}}");
+        send("{'js':[]}");
         send("{'js':{'data':[{'id':1,'name':'A'},{'id':1,'name':'A'}]}}");
         send("{'js':{'data':[{'id':1,'name':'A'}]}}");
         assertEquals(1,p.connect().size());
@@ -64,5 +64,50 @@ public class PortalTest {
         send("{'js':[{'id':1,'name':'A'}]}");
         assertEquals(1,p.connect().size());
         assertEquals(5,server.getRequestCount());
+    }
+
+    @Test public void stockCounterTriggersHandshake()throws Exception{
+        p.close();
+        p=new Portal(server.url("/stalker_portal/c").toString(),"00:00:00:00:00:01","");
+        send("Authorization failed. 75");
+        send("{'js':{'token':'fixture','random':'abc123','not_valid':1}}");
+        send("{'js':{'status':0}}");send("{'js':[{'id':'1','title':'Sports'}]}");
+        send("{'js':{'total_items':6731,'data':[{'id':1,'name':'A','tv_genre_id':1}]}}");
+        assertEquals("Sports",p.connect().get(0).group);
+        assertEquals(5,server.getRequestCount());
+        assertEquals(2,p.nextPage);
+        for(String action:new String[]{"get_genres","handshake","get_profile","get_genres","get_ordered_list"}){
+            RecordedRequest r=server.takeRequest();
+            assertEquals("/stalker_portal/server/load.php",r.getRequestUrl().encodedPath());
+            assertEquals(action,r.getRequestUrl().queryParameter("action"));
+            if(action.equals("get_profile")){
+                assertEquals("Bearer fixture",r.getHeader("Authorization"));
+                assertEquals("1",r.getRequestUrl().queryParameter("not_valid_token"));
+                assertTrue(r.getRequestUrl().queryParameter("metrics").contains("abc123"));
+            }
+        }
+    }
+    @Test public void anchoredAuthReplies(){
+        assertTrue(Portal.authReply("Authorization failed. 808\r\n"));
+        assertTrue(Portal.authReply("Authorization failed."));
+        assertTrue(Portal.authReply("Unauthorized request."));
+        assertFalse(Portal.authReply("<html>Authorization failed. 75</html>"));
+        assertFalse(Portal.authReply("Authorization failed. unrelated text"));
+        assertFalse(Portal.authReply("Access denied. 75"));
+    }
+    @Test public void renewOnCounterDuringSession()throws Exception{
+        send("Authorization failed. 75");send("{'js':{'token':'first'}}");send("{'js':{'status':0}}");
+        send("{'js':[]}");send("{'js':{'total_items':2,'data':[{'id':1}]}}");
+        assertEquals(1,p.connect().size());
+        send("Authorization failed. 98");send("{'js':{'token':'second'}}");send("{'js':{'status':0}}");
+        send("{'js':{'total_items':2,'data':[{'id':2}]}}");
+        assertEquals("2",p.more().get(0).id);assertEquals("second",p.token);
+    }
+
+    @Test public void fallbackForBulkOnlyPortal()throws Exception{
+        send("Authorization failed. 17");send("{'js':{'token':'fixture'}}");send("{'js':{'status':0}}");
+        send("{'js':[]}");server.enqueue(new MockResponse().setResponseCode(404));
+        send("{'js':{'data':[{'id':9,'name':'Bulk'}]}}");
+        assertEquals("Bulk",p.connect().get(0).name);assertEquals(0,p.nextPage);
     }
 }
