@@ -12,6 +12,8 @@ trap 'kill "$server"; adb logcat -d -s AndroidRuntime:E > evidence/errors.txt' E
 adb reverse tcp:18764 tcp:18764
 adb install -r Indi-TV.apk
 adb shell input keyevent 82
+# Enter directional navigation mode on the generic Android system image before launching.
+adb shell input keyevent DPAD_RIGHT
 adb logcat -c
 launch(){
   adb shell am force-stop tv.indi.player.preview
@@ -30,7 +32,11 @@ key(){
 launch
 snapshot 01-home "Sports Mix"
 grep -q "Loading more" evidence/01-home.xml
-key DPAD_RIGHT DPAD_CENTER
+if grep -q 'focused="true"' evidence/01-home.xml; then
+  key DPAD_RIGHT DPAD_CENTER
+else
+  key DPAD_DOWN DPAD_DOWN DPAD_CENTER
+fi
 snapshot 02-picker "Choose 4 channels"
 key DPAD_CENTER DPAD_DOWN DPAD_CENTER DPAD_DOWN DPAD_CENTER DPAD_DOWN DPAD_CENTER
 snapshot 03-selected "4 / 4"
