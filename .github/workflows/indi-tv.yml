@@ -69,6 +69,9 @@ jobs:
             INI=$(find "$HOME" -name indi.ini | head -1)
             cp "$INI" "$ANDROID_AVD_HOME/indi.ini"
           fi
+          cfg="$ANDROID_AVD_HOME/indi.avd/config.ini"
+          sed -i -E "/^(hw.lcd.(width|height|density)|hw.keyboard|hw.initialOrientation|hw.mainKeys) *[=]/d" "$cfg"
+          printf "%s\n" hw.lcd.width=1920 hw.lcd.height=1080 hw.lcd.density=320 hw.keyboard=yes hw.mainKeys=yes hw.initialOrientation=landscape >> "$cfg"
           emulator -list-avds
           sudo chown "$(id -un)" /dev/kvm
           emulator -avd indi -no-window -gpu swiftshader -no-audio -no-metrics -partition-size 2048 -no-snapshot -no-boot-anim -memory 2500 > emulator.log 2>&1 &

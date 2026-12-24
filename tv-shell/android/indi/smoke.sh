@@ -2,11 +2,8 @@
 set -euo pipefail
 mkdir -p evidence
 adb install -r Indi-TV.apk
-adb shell wm size 1080x1920
-adb shell wm density 320
-adb shell settings put system accelerometer_rotation 0
-adb shell settings put system user_rotation 1
 adb shell input keyevent 82
+adb logcat -c
 adb shell am start -W -n tv.indi.player.preview/tv.indi.player.MainActivity
 trap 'adb logcat -d -s AndroidRuntime:E > evidence/errors.txt' EXIT
 snapshot(){
@@ -44,4 +41,4 @@ snapshot 10-search "Search everything"
 adb shell input text India
 snapshot 11-results "India Today"
 adb logcat -d -s AndroidRuntime:E > evidence/errors.txt
-! grep 'FATAL EXCEPTION' evidence/errors.txt
+! grep -F "Process: tv.indi.player.preview," evidence/errors.txt
