@@ -1,0 +1,16 @@
+{
+  "id": "com.inditv.player.service",
+  "description": "Indi TV portal connection",
+  "services": [
+    {
+      "name": "com.inditv.player.service",
+      "commands": [
+        {
+          "name": "request",
+          "description": "Fetch a Stalker portal API response for the bundled Indi TV app",
+          "public": false
+        }
+      ]
+    }
+  ]
+}

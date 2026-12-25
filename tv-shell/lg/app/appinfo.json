@@ -1,0 +1,14 @@
+{
+  "id": "com.inditv.player",
+  "version": "0.1.0",
+  "vendor": "Indi TV",
+  "type": "web",
+  "main": "index.html",
+  "title": "Indi TV",
+  "icon": "icon.png",
+  "largeIcon": "largeIcon.png",
+  "iconColor": "#091722",
+  "disableBackHistoryAPI": true,
+  "requiredACG": [],
+  "resolution": "1920x1080"
+}

@@ -1,0 +1,7 @@
+{
+  "name": "com.inditv.player.service",
+  "version": "0.1.0",
+  "description": "Indi TV webOS portal transport",
+  "main": "index.js",
+  "private": true
+}
