@@ -1,0 +1,7 @@
+*.wgt
+*.p12
+*.pem
+*.key
+*.pfx
+__pycache__/
+*.pyc

@@ -1,0 +1,68 @@
+/* Samsung composites its native video plane behind transparent HTML. */
+html.indi-playing, body.indi-playing { background: transparent !important; }
+body.indi-playing > :not(#indi-player) { display: none !important; }
+#indi-player {
+  position: fixed; z-index: 9999; top: 0; left: 0; width: 100%; height: 100%;
+  font: 400 1.45vw/1.25 "SamsungOne", Arial, sans-serif;
+  color: #fff; background: transparent; overflow: hidden;
+}
+#indi-player .ip-surface {
+  position: absolute; z-index: 0; top: 0; left: 0; width: 100%; height: 100%;
+  background: transparent; object-fit: contain; border: 0;
+}
+#indi-player .ip-panel {
+  box-sizing: border-box; position: absolute; z-index: 1; bottom: 0; left: 0; width: 100%;
+  padding: 12vh 5vw 5.3vh; opacity: 1; transition: opacity .18s;
+  background: linear-gradient(180deg, transparent, rgba(4,7,13,.77) 40%, rgba(4,7,13,.97));
+}
+#indi-player .ip-hidden { visibility: hidden; opacity: 0; pointer-events: none; }
+#indi-player .ip-status {
+  font-size: 1.12vw; line-height: 1.55; font-weight: 700; color: #72f5d6;
+  text-transform: uppercase; letter-spacing: .12em; margin-bottom: .5vh;
+}
+#indi-player .ip-status.ip-live { color: #fff; }
+#indi-player .ip-live::before {
+  content: ""; display: inline-block; width: .62em; height: .62em;
+  margin-right: .45em; border-radius: 50%; background: #ff5060; vertical-align: .06em;
+}
+#indi-player .ip-title, #indi-player .ip-subtitle {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-shadow: 0 2px 10px #000;
+}
+#indi-player .ip-title { font-size: 2.6vw; font-weight: 700; letter-spacing: -.025em; }
+#indi-player .ip-subtitle { font-size: 1.5vw; color: #e1e7ef; margin-top: .5vh; }
+#indi-player .ip-progress, #indi-player .ip-controls {
+  display: flex; align-items: center; margin-top: 2.3vh;
+}
+#indi-player .ip-time, #indi-player .ip-total {
+  font-variant-numeric: tabular-nums; white-space: nowrap; font-weight: 700;
+}
+#indi-player .ip-time { color: #72f5d6; }
+#indi-player .ip-track {
+  flex: 1; height: .6vh; border-radius: .3vh; background: rgba(243,248,255,.32);
+  margin: 0 1.5vw; position: relative; cursor: pointer;
+}
+#indi-player .ip-track::before { content: ""; position: absolute; top: -1.2vh; bottom: -1.2vh; left: 0; right: 0; }
+#indi-player .ip-fill { position: relative; height: 100%; background: #72f5d6; border-radius: inherit; }
+#indi-player .ip-thumb {
+  position: absolute; top: 50%; right: 0; transform: translate(50%, -50%);
+  width: 1vw; height: 1vw; border-radius: 50%; background: #fff;
+  box-shadow: 0 0 .3vw rgba(0,0,0,.5);
+}
+#indi-player .ip-scrubbing .ip-thumb { box-shadow: 0 0 0 .4vw rgba(114,245,214,.42); }
+#indi-player .ip-command {
+  display: flex; align-items: center; padding: 0; border: 0; margin: 0 2vw 0 0;
+  box-shadow: none; background: none; color: #edf0f6; font: inherit; cursor: pointer;
+}
+#indi-player .ip-key {
+  display: inline-block; min-width: 3.2vw; padding: .39vw .75vw; box-sizing: border-box;
+  margin-right: .7vw; border-radius: .5vw; background: rgba(255,255,255,.19);
+  color: #fff; font-weight: 700; font-size: 1.28vw; line-height: 1.4; white-space: pre;
+}
+#indi-player .ip-command:first-child .ip-key { color: #062622; background: #72f5d6; }
+#indi-player .ip-message {
+  position: absolute; z-index: 2; max-width: 66vw; top: 40%; left: 50%;
+  transform: translate(-50%, -50%); padding: 1.15vw 1.55vw; border-radius: .85vw;
+  color: #f4f7fb; background: rgba(9,16,26,.94); text-align: center; line-height: 1.45;
+}
+#indi-player.ip-failed { background: linear-gradient(125deg, #0b2229, #070b12 70%); }
+#indi-player.ip-failed .ip-message { background: transparent; font-size: 1.8vw; }
