@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parent
 FILES = {
     "app": """app.js appinfo.json cinema.webp defaults.js icon.png index.html largeIcon.png
               player.css player.js portal.js style.css topics.webp webOSTV-LICENSE.txt webOSTV.js""".split(),
-    "service": "index.js package.json services.json transport.js".split()
+    "service": "index.js package.json services.json transport.js NOTICE.txt MPL-2.0.txt".split()
 }
 
 
@@ -35,6 +35,19 @@ def build(output, preset=""):
             (stage / folder).mkdir()
             for name in names:
                 shutil.copyfile(ROOT / folder / name, stage / folder / name)
+        # Root store from a current Node distribution, excluding local trust overrides.
+        roots = subprocess.check_output(["node", "-e",
+            "for(const ca of require('tls').rootCertificates)console.log(ca)"])
+        if roots.count(b"BEGIN CERTIFICATE") < 50 or b"PRIVATE KEY" in roots:
+            raise ValueError("Missing Node public root certificates")
+        (stage / "service/roots.pem").write_bytes(roots)
+        # webOS 4.x runs Chromium 53. Transform async functions before LG minification.
+        for name in ("app.js", "portal.js", "player.js"):
+            script = stage / "app" / name
+            js = subprocess.check_output([os.environ.get("ESBUILD", "esbuild"),
+                "--target=chrome53", "--charset=utf8", "--legal-comments=inline", "--log-level=error"],
+                input=script.read_bytes())
+            script.write_bytes(js)
         defaults = stage / "app/defaults.js"
         defaults.write_text("window.IndiDefaultPortal = " + json.dumps(preset) + ";\n", encoding="utf-8")
         info = json.loads((stage / "app/appinfo.json").read_text())
@@ -46,6 +59,8 @@ def build(output, preset=""):
         contents = subprocess.check_output(["ar", "p", artifact, "data.tar.gz"])
         with tarfile.open(fileobj=io.BytesIO(contents), mode="r:gz") as tar:
             paths = {m.name.lstrip("./"):m for m in tar if m.isfile()}
+            if tar.extractfile(paths["usr/palm/services/" + appid + ".service/roots.pem"]).read() != roots:
+                raise ValueError("CA bundle missing or modified")
             for folder, base in (("app", "applications/" + appid), ("service", "services/" + appid + ".service")):
                 for name in FILES[folder]:
                     item = paths["usr/palm/" + base + "/" + name]

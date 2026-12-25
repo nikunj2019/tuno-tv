@@ -233,3 +233,167 @@ test('round trip against the shared client including login, categories, guide, s
   assert.equal(h.timers.size,0);
   p.close();
 });
+
+test('accept only canonical HTTPS authorities, route segments and query keys',()=>{
+  const h=harness();
+  for (const value of ['127.1','0177.0.0.1','0x7f.1','public.invalid:0','public.invalid:65536',
+    'provider.invalid:04','provider.invalid.','[1.2.3.4]','%31%32%37.0.0.1','[fe80::2%25eth0]',
+    'public.invalid@evil.invalid','public.invalid\\@other.invalid','bad..invalid','-bad.invalid',
+    'bad.local','a.home.arpa','test.internal','provider.invalid/../bad','provider.invalid/./bad']) {
+    const p=payload();
+    p.url=p.url.replace(host,'https://'+value);
+    p.headers.Referer=p.headers.Referer.replace(host,'https://'+value);
+    assert.equal(h.run(p)[0].code,'platform',value);
+  }
+  for (const suffix of ['&%61ction=get_genres','&__proto__=a','&type=itv','&=','&','\r\n','&constructor=1']) {
+    const p=payload();
+    p.url+=suffix;
+    assert.equal(h.run(p)[0].code,'platform',suffix);
+  }
+  assert.equal(h.connections.length,0);
+  assert.equal(h.timers.size,0);
+});
+
+// The webOS 4.x runtime has no WHATWG URL, no socket lookup override,
+// no callable ClientRequest.destroy and no dns.lookup({all:true}).
+function legacyService(pem) {
+  const source=require('node:fs').readFileSync(require.resolve('../service/transport'),'utf8');
+  const dnsQueries=[], sockets=[], requests=[], replies=[], timers=new Set();
+  const module={exports:{}};
+  const modules={
+    dns:{lookup:(name,cb)=>dnsQueries.push({name,cb})},
+    crypto:require('node:crypto'),
+    fs:{readFileSync(path,encoding){
+      assert.equal(path,'/app/service/roots.pem');
+      assert.equal(encoding,'ascii');
+      if(pem===undefined)throw Object.assign(new Error('no bundled roots'),{code:'ENOENT'});
+      return pem;
+    }},
+    net:require('node:net'),
+    tls:{
+      checkServerIdentity:require('node:tls').checkServerIdentity,
+      connect:o=>sockets.push(o)
+    },
+    https:{Agent:class FakeAgent{}}
+  };
+  require('node:vm').runInNewContext(source,{
+    module, __dirname:'/app/service', Buffer, process:{versions:{node:'0.12.2'}},
+    require:(name)=>{assert.ok(Object.hasOwn(modules,name));return modules[name];}
+  });
+  const handler=module.exports.makeHandler({
+    request(options,cb) {
+      const req=new EventEmitter();
+      req.options=options;
+      req.abort=()=>{req.aborted=true;};
+      req.end=()=>{
+        // 0.12 derives a new servername by splitting Host at the first colon.
+        options.agent.createConnection({...options,host:options.hostname,
+          servername:options.headers.Host.split(':')[0]});
+      };
+      req.finish=()=>{
+        const res=Object.assign(new EventEmitter(),{statusCode:200,headers:{},complete:true});
+        cb(res);
+        res.emit('data',Buffer.from('{"js":true}'));
+        res.emit('end');
+      };
+      requests.push(req);
+      return req;
+    }
+  },{
+    setTimeout(fn){timers.add(fn);return fn;},
+    clearTimeout(fn){timers.delete(fn);}
+  });
+  function run(authority='provider.example.invalid') {
+    const p=payload();
+    p.url=p.url.replace(host,'https://'+authority);
+    p.headers.Referer=p.headers.Referer.replace(host,'https://'+authority);
+    handler({sender:app,payload:p,respond:r=>replies.push(r)});
+  }
+  return {run,dnsQueries,requests,replies,sockets,expire:()=>Array.from(timers).forEach(cb=>cb())};
+}
+
+test('webOS 4.x pins a checked address while verifying the original name, Host and SNI',()=>{
+  const h=legacyService();
+  const name='provider.example.invalid';
+  h.run(name+':8443');
+  assert.equal(h.dnsQueries.length,1);
+  assert.equal(h.dnsQueries[0].name,name);
+  assert.equal(h.requests.length,0);
+  h.dnsQueries[0].cb(null,'1.2.3.4',4);
+  const socket=h.sockets[0];
+  assert.equal(socket.host,'1.2.3.4');
+  assert.equal(socket.hostname,'1.2.3.4');
+  assert.equal(socket.headers.Host,name+':8443');
+  assert.equal(socket.servername,name);
+  assert.equal(socket.port,8443);
+  assert.equal(socket.rejectUnauthorized,true);
+  assert.equal(socket.secureProtocol,'TLSv1_2_method');
+  assert.equal(socket.ca,undefined);
+  assert.equal(socket.checkServerIdentity('1.2.3.4',{subjectaltname:'DNS:'+name}),undefined);
+  assert.ok(socket.checkServerIdentity('1.2.3.4',{subjectaltname:'DNS:different.invalid'}));
+  h.requests[0].finish();
+  assert.equal(h.replies[0].text,'{"js":true}');
+  h.run('[2606:4700:4700::1111]');
+  assert.equal(h.dnsQueries.length,1);
+  assert.equal(h.sockets[1].headers.Host,'[2606:4700:4700::1111]');
+  assert.equal(h.sockets[1].servername,'');
+  assert.equal(h.sockets[1].rejectUnauthorized,true);
+  h.expire();
+  assert.ok(h.requests[1].aborted);
+  assert.equal(h.replies[1].code,'timeout');
+});
+
+test('webOS 4.x refuses local, failed or late DNS answers before making any request',()=>{
+  const h=legacyService();
+  for(const ip of ['192.168.1.1','169.254.169.254','127.0.0.1','::ffff:10.1.2.3','fe80::1','fd00::1']) {
+    h.run();
+    h.dnsQueries.pop().cb(null,ip);
+    assert.equal(h.replies.pop().code,'network');
+  }
+  h.run();
+  h.dnsQueries.pop().cb(new Error('Lookup failed'));
+  assert.equal(h.replies.pop().code,'network');
+  h.run();
+  h.expire();
+  h.dnsQueries.pop().cb(null,'1.2.3.4');
+  assert.equal(h.replies.length,1);
+  assert.equal(h.replies[0].code,'timeout');
+  assert.equal(h.requests.length,0);
+  assert.equal(h.sockets.length,0);
+});
+
+
+test('webOS 4.x loads only bundled public roots, one PEM per certificate',()=>{
+  const roots=require('node:tls').rootCertificates.slice(0,2);
+  const h=legacyService(roots.join('\n'));
+  h.run();
+  h.dnsQueries.pop().cb(null,'1.2.3.4');
+  const opts=h.sockets[0];
+  assert.equal(opts.rejectUnauthorized,true);
+  assert.deepEqual(Array.from(opts.ca),roots.map(x=>x.trim()));
+  h.requests[0].finish();
+  assert.throws(()=>legacyService('not a trust bundle'),/Invalid trust bundle/);
+  const modern=harness();
+  modern.run({...payload(),ca:roots});
+  assert.equal(modern.connections[0].options.ca,undefined);
+  modern.connections[0].reply().finish('{}');
+});
+
+test('fill only device-designated handshake and profile prehashes from this cookie',()=>{
+  const expected=require('node:crypto').createHash('sha1').update(fakeMac,'ascii').digest('hex');
+  const h=harness();
+  for(const action of ['handshake','get_profile']) {
+    for(const mark of ['device','unchanged']) {
+      const p=payload();
+      p.url=endpoint+'?type=stb&action='+action+'&prehash='+mark+'&JsHttpRequest=1-xml';
+      h.run(p);
+      const req=h.connections.pop();
+      assert.equal(new URL(req.options.path,host).searchParams.get('prehash'),mark==='device'?expected:mark);
+      req.reply().finish('{}');
+    }
+  }
+  const p=payload();
+  p.url+='&prehash=device';
+  assert.equal(h.run(p)[0].code,'platform');
+  assert.equal(h.connections.length,0);
+});

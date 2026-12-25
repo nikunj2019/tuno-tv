@@ -1,0 +1,6 @@
+The packaged roots.pem contains the public Mozilla root certificates
+distributed by the build version of Node.js (tls.rootCertificates).
+Source for the certificate list and license information
+https://github.com/nodejs/node/blob/main/src/node_root_certs.h
+https://www.mozilla.org/en-US/about/governance/policies/security-group/certs/
+Mozilla Public License 2.0 is included in MPL-2.0.txt.

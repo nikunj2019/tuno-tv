@@ -406,7 +406,7 @@
   }
   function settings(){
     const pref=(label,value,fn)=>btn('pref','<small>'+esc(value)+'</small>'+esc(label),fn,'item');
-    return '<div class="settings"><div class="eyebrow">Indi TV &nbsp; · &nbsp; LG webOS &nbsp; / &nbsp; 0.1.0</div><h1>Settings</h1><p>'+esc(new URL(account.url).hostname)+'</p><div class="controls">'+
+    return '<div class="settings"><div class="eyebrow">Indi TV &nbsp; · &nbsp; LG webOS &nbsp; / &nbsp; 0.1.1</div><h1>Settings</h1><p>'+esc(new URL(account.url).hostname)+'</p><div class="controls">'+
       pref('Manage groups',hidden.length+' hidden',()=>go(fresh('manage',{origin:'settings',z:'filters'}),true))+
       pref('Refresh portal','Reload channels and groups',()=>{draft=Object.assign({},account);connect();})+
       pref('Edit portal','MAC ending in '+account.mac.slice(-2),()=>{draft=Object.assign({},account);go(fresh('login',{z:'mac'}),true);})+

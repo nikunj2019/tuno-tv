@@ -29,18 +29,18 @@ button.focus,input.focus,.actions .focus,.item.focus,.side .focus{background:#f6
 .sectionTitle small{color:#9eacbc;font-size:1.06rem;white-space:nowrap;margin-left:1rem}
 .sectionTitle .pos{color:#75f7d5}
 .rail,.row{margin:0 -.36rem}
-.card{position:relative;min-width:0;flex:1 1 0;border-radius:.58rem;overflow:hidden;background:linear-gradient(145deg,#24364a,#101b2c);margin:.33rem .36rem;box-shadow:0 .25rem .65rem #0006}
+.card{position:relative;min-width:0;flex:1 1 0;border-radius:.58rem;overflow:hidden;background:linear-gradient(145deg,#24364a,#101b2c);margin:.33rem .36rem;box-shadow:0 .25rem .65rem rgba(0,0,0,0.400)}
 .card.focus{color:#fff;outline:0;box-shadow:0 0 0 .16rem #07090e,0 0 0 .32rem #f8fbff}
 .card.filler{visibility:hidden}
 .card img,.art,.card:after{position:absolute;top:0;left:0;height:100%;width:100%;object-fit:cover}
-.card:after{content:'';background:linear-gradient(180deg,#0001,transparent 25%,#0001 40%,#040710eb 100%)}
-.card.poster:after{background:linear-gradient(transparent 48%,#04060d18 58%,#03060bf5)}
+.card:after{content:'';background:linear-gradient(180deg,rgba(0,0,0,0.067),transparent 25%,rgba(0,0,0,0.067) 40%,rgba(4,7,16,0.922) 100%)}
+.card.poster:after{background:linear-gradient(transparent 48%,rgba(4,6,13,0.094) 58%,rgba(3,6,11,0.961))}
 .card .caption{position:absolute;z-index:1;bottom:.68rem;left:.76rem;right:.76rem;text-shadow:0 .05rem .18rem #000}
 .card .caption b,.card .caption small,.item span,.item small,.side button,.guideItem span,.next{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .card .caption b{font-size:1.26rem}
 .card .caption small{margin-top:.2rem;color:#d6dfeb;font-weight:400}
 .card.poster .caption b{font-size:1.08rem}
-.badge{position:absolute;z-index:1;left:.64rem;top:.6rem;border-radius:.26rem;background:#08101eda;padding:.15rem .42rem;font-size:.94rem}
+.badge{position:absolute;z-index:1;left:.64rem;top:.6rem;border-radius:.26rem;background:rgba(8,16,30,0.855);padding:.15rem .42rem;font-size:.94rem}
 .dot{color:#ff585e;margin-right:.22rem}
 .fallback{display:flex;justify-content:center;align-items:center;position:absolute;inset:0;top:0;bottom:0;left:0;right:0;color:#83bcbd;font-size:2.8rem;opacity:.66}
 .art{background-image:url(topics.webp);background-size:400% 300%;opacity:.89}
@@ -49,7 +49,7 @@ button.focus,input.focus,.actions .focus,.item.focus,.side .focus{background:#f6
 .home .sectionTitle{height:2.7rem}
 .home .poster{height:12.42rem}
 .home .wide{height:8.9rem}
-.progress{position:absolute;bottom:0;left:0;right:0;height:.23rem;z-index:2;background:#cbdfff70}
+.progress{position:absolute;bottom:0;left:0;right:0;height:.23rem;z-index:2;background:rgba(203,223,255,0.439)}
 .progress i{height:100%;background:#62f6cd;display:block}
 .foot{justify-content:space-between;color:#aab7c7;font-size:1.05rem;height:2.7rem}
 .foot b,.accent{color:#75f7d5}
@@ -72,14 +72,14 @@ kbd{border:.08rem solid #8d99ab;padding:.08rem .28rem;font:inherit;font-weight:7
 .guideItem span:last-child{font-weight:400;width:61%}
 .guideItem i{display:inline-block;font-style:normal;color:#8f9fb3;font-weight:400;margin-right:1rem}
 .guideItem.focus i{color:#3e5364}
-.entry{position:absolute;inset:0;top:0;left:0;right:0;bottom:0;padding:0 5.4rem;background:linear-gradient(90deg,#060c14 0%,#060c14ed 28%,#060c1452 63%,#060c1400),url(cinema.webp) center center/cover}
+.entry{position:absolute;inset:0;top:0;left:0;right:0;bottom:0;padding:0 5.4rem;background:linear-gradient(90deg,#060c14 0%,rgba(6,12,20,0.929) 28%,rgba(6,12,20,0.322) 63%,rgba(6,12,20,0.000)),url(cinema.webp) center center/cover}
 .entry .brand{position:absolute;left:5.4rem;top:3.6rem}
 .form{width:40rem;margin-top:3.9rem}
 .eyebrow{letter-spacing:.13rem;text-transform:uppercase;font-size:1.02rem;font-weight:700;color:#71f4d3}
 h1{font-size:3.18rem;letter-spacing:-.105rem;line-height:1.08;margin:.62rem 0 .92rem}
 p{color:#c4cfdc;max-width:58rem;font-size:1.37rem;line-height:1.5}
 label{font-size:1.06rem;color:#cad6e2;display:block;margin:1.28rem 0 .32rem}
-input{display:block;background:#1c2939ef;border-radius:.54rem;padding:0 1rem;width:100%;height:3.64rem;box-shadow:inset 0 0 0 .09rem #ffffff22}
+input{display:block;background:rgba(28,41,57,0.937);border-radius:.54rem;padding:0 1rem;width:100%;height:3.64rem;box-shadow:inset 0 0 0 .09rem rgba(255,255,255,0.133)}
 input.focus{box-shadow:inset 0 0 0 .2rem #6cf4d4;color:white;background:#162735}
 input:focus{background:#f7fafc;color:#0a1119}
 input::placeholder{color:#94a4b7}
@@ -88,7 +88,7 @@ input::placeholder{color:#94a4b7}
 .action.focus,.primary.focus{background:white;color:#081218;box-shadow:0 0 0 .13rem #07131d,0 0 0 .28rem #60f5d4}
 .buttons{margin:1.56rem 0}
 .status{font-size:1.12rem;color:#ffcc91;margin:.66rem 0}
-#notice{position:fixed;bottom:4rem;left:50%;max-width:80%;transform:translateX(-50%);padding:1rem 2rem;background:#f2f7fd;color:#142334;border-radius:2rem;font-size:1.35rem;box-shadow:0 .5rem 2.6rem #0007;z-index:20;text-align:center}
+#notice{position:fixed;bottom:4rem;left:50%;max-width:80%;transform:translateX(-50%);padding:1rem 2rem;background:#f2f7fd;color:#142334;border-radius:2rem;font-size:1.35rem;box-shadow:0 .5rem 2.6rem rgba(0,0,0,0.467);z-index:20;text-align:center}
 #notice:empty{display:none}
 .search{display:flex;align-items:center;margin:.74rem 0 .48rem}
 .search input{flex:1;margin-right:.7rem}
@@ -116,9 +116,9 @@ input::placeholder{color:#94a4b7}
 .visibility{height:3.15rem}
 .shimmer{background:linear-gradient(120deg,#141e29,#283649,#141e29);background-size:200% 100%;animation:shine 2s infinite}
 @keyframes shine{0%{background-position:120% 0}100%{background-position:-90% 0}}
-.spinner{width:3rem;height:3rem;border:.25rem solid #9eafbd44;border-top-color:#6cfad6;border-radius:50%;animation:spin 1s linear infinite;margin-bottom:1.5rem}
+.spinner{width:3rem;height:3rem;border:.25rem solid rgba(158,175,189,0.267);border-top-color:#6cfad6;border-radius:50%;animation:spin 1s linear infinite;margin-bottom:1.5rem}
 @keyframes spin{to{transform:rotate(360deg)}}
-.card img.station{position:absolute;top:.55rem;right:.65rem;left:auto;width:3.1rem;height:2.25rem;object-fit:contain;filter:drop-shadow(0 .1rem .4rem #0009)}
+.card img.station{position:absolute;top:.55rem;right:.65rem;left:auto;width:3.1rem;height:2.25rem;object-fit:contain;filter:drop-shadow(0 .1rem .4rem rgba(0,0,0,0.600))}
 .card.picked .badge{color:#0d2727;background:#6af7d4}
 #screen nav button{padding:.56rem .92rem;font-size:1.22rem}
 .home .foot{height:2.35rem}

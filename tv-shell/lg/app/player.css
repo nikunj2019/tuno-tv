@@ -3,7 +3,7 @@ html.indi-playing, body.indi-playing { background: transparent !important; }
 body.indi-playing > :not(#indi-player) { display: none !important; }
 #indi-player {
   position: fixed; z-index: 9999; top: 0; left: 0; width: 100%; height: 100%;
-  font: 400 1.45vw/1.25 "SamsungOne", Arial, sans-serif;
+  font: 400 1.45vw/1.25 "LG Smart UI", Arial, sans-serif;
   color: #fff; background: transparent; overflow: hidden;
 }
 #indi-player .ip-surface {

@@ -223,11 +223,18 @@
     }
     async login() {
       const crypto = root.crypto;
-      if (!crypto || !crypto.subtle) throw fault('platform', 'The TV does not support secure portal sign-in.');
+      if (!crypto || !crypto.getRandomValues) throw fault('platform', 'The TV does not support secure portal sign-in.');
       this.stage('Starting a portal session');
       // Legacy protocol field required for interoperability with Ministra.
-      const bytes = Uint8Array.from(this.mac, c => c.charCodeAt(0));
-      const prehash = hex(new Uint8Array(await crypto.subtle.digest('SHA-1', bytes)));
+      // Some webOS 4.x packaged pages lack SubtleCrypto. The local TV service
+      // fills the marker from the validated MAC before sending either request.
+      let prehash = 'device';
+      if (crypto.subtle && crypto.subtle.digest) {
+        try {
+          const bytes = new Uint8Array(this.mac.split('').map(c => c.charCodeAt(0)));
+          prehash = hex(new Uint8Array(await crypto.subtle.digest('SHA-1', bytes)));
+        } catch (_) { /* Use the local service. */ }
+      }
       const hello = await this.call('stb', 'handshake', {token:'', prehash});
       const token = first(hello, 'token');
       if (!token || /[^\x21-\x7e]/.test(token)) throw expired();
